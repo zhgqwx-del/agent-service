@@ -1,10 +1,11 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readFile, realpath } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseRoleJson } from "./external-infra.mjs";
 import { parseHttpExperienceConfig } from "./http-experience.mjs";
 import { relayChatSse } from "./chat-h5-sse.mjs";
 
@@ -18,7 +19,9 @@ const SESSION = `sess_${ID}`, TURN = `turn_${ID}`;
 const PUBLIC = new URL("./chat-h5/public/", import.meta.url);
 const ASSETS = new Map([["/", ["index.html", "text/html; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]], ["/style.css", ["style.css", "text/css; charset=utf-8"]],
-  ["/environment.js", ["environment.js", "text/javascript; charset=utf-8"]]]);
+  ["/environment.js", ["environment.js", "text/javascript; charset=utf-8"]],
+  ["/diandi.js", ["diandi.js", "text/javascript; charset=utf-8"]]]);
+const DRINK_PATH = /^\/api\/diandi\/drinks\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/;
 const ENVIRONMENT_ACTIONS = new Set(["start-services", "stop-services", "restart-services",
   "start-infrastructure", "stop-infrastructure", "restart-infrastructure"]);
 const ENVIRONMENT_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -53,7 +56,7 @@ async function requireEnvironmentReady(environmentController) {
       || !["succeeded", "failed"].includes(state.operation.state))) fail(503, "environment_not_ready");
 }
 
-async function loadConfig(path) {
+async function loadConfig(path, parse = parseHttpExperienceConfig) {
   if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path) fail(400, "invalid_config");
   const parent = dirname(path), parentStat = await lstat(parent), before = await lstat(path);
   if (!parentStat.isDirectory() || parentStat.uid !== process.getuid?.() || (parentStat.mode & 0o7777) !== 0o700
@@ -71,8 +74,32 @@ async function loadConfig(path) {
     }
     if (bytesRead !== stat.size || identity(stat) !== identity(await file.stat()) || identity(stat) !== identity(await lstat(path))
       || identity(parentStat) !== identity(await lstat(parent)) || await realpath(path) !== path) fail(400, "invalid_config");
-    return parseHttpExperienceConfig(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead)));
+    return parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead)));
   } finally { await file.close(); }
+}
+
+function parseRecordConfig(text) {
+  const value = parseRoleJson(text);
+  if (!exactKeys(value, ["BASE_URL", "USER_TOKEN"])
+    || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/?$/.test(value.BASE_URL)
+    || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value.USER_TOKEN)
+    || value.USER_TOKEN.length > 8192) fail(400, "invalid_record_config");
+  return { baseUrl: new URL(value.BASE_URL).origin, serviceApiKey: value.USER_TOKEN };
+}
+
+function recordResult(value) {
+  const { receipt, record: drink, feedback } = value ?? {};
+  if (receipt?.status !== "committed" || typeof receipt.operation_id !== "string"
+    || typeof receipt.record_id !== "string" || !Number.isSafeInteger(receipt.record_version)
+    || drink?.record_id !== receipt.record_id || drink.record_version !== receipt.record_version
+    || typeof drink.amount !== "string" || drink.unit !== "ml"
+    || !["skipped", "pending", "completed", "failed"].includes(feedback?.status)
+    || feedback.status === "completed" && typeof feedback.text !== "string") fail(502, "invalid_record_response");
+  return {
+    receipt: { status: receipt.status, operation_id: receipt.operation_id, record_id: receipt.record_id, record_version: receipt.record_version },
+    record: { amount: drink.amount, unit: drink.unit },
+    feedback: { status: feedback.status, ...(feedback.status === "completed" ? { text: feedback.text } : {}) },
+  };
 }
 
 function headers(response) {
@@ -82,10 +109,11 @@ function headers(response) {
   response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
   response.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
 }
-function json(response, status, value, secret) {
+function json(response, status, value, ...secrets) {
   if (response.destroyed) return;
   // Protect against an upstream reflecting the configured credential, even in object keys.
-  const body = JSON.stringify(value).replaceAll(secret, "[redacted-service-key]");
+  let body = JSON.stringify(value);
+  for (const secret of secrets) body = body.replaceAll(secret, "[redacted-service-key]");
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }); response.end(body);
 }
 async function readBody(request) {
@@ -161,7 +189,7 @@ function upstream(config, path, { method = "GET", body, key, signal, statusOnly 
     const stop = () => request?.destroy(unknown());
     request = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, {
       method, agent: false, rejectUnauthorized: true,
-      headers: { authorization: `Bearer ${config.serviceApiKey}`, "x-user-id": config.userId, accept: relayTo ? "text/event-stream" : "application/json",
+      headers: { authorization: `Bearer ${config.serviceApiKey}`, ...(config.userId ? { "x-user-id": config.userId } : {}), accept: relayTo ? "text/event-stream" : "application/json",
         ...(bytes ? { "content-type": "application/json", "content-length": bytes.length } : {}),
         ...(key ? { "idempotency-key": key } : {}) },
     }, response => {
@@ -198,8 +226,11 @@ function upstream(config, path, { method = "GET", body, key, signal, statusOnly 
   });
 }
 
-export async function createChatH5Server({ configPath, port = 0, environmentController }) {
+export async function createChatH5Server({ configPath, recordConfigPath, port = 0, environmentController }) {
   const config = await loadConfig(configPath);
+  const recordConfig = recordConfigPath === undefined ? undefined : await loadConfig(recordConfigPath, parseRecordConfig);
+  const recordScope = recordConfig && createHmac("sha256", config.serviceApiKey)
+    .update(JSON.stringify([recordConfig.baseUrl, recordConfig.serviceApiKey])).digest("hex");
   if (!Number.isInteger(port) || port < 0 || port > 65535) fail(400, "invalid_port");
   if (environmentController !== undefined && (!record(environmentController)
     || typeof environmentController.status !== "function" || typeof environmentController.act !== "function")) fail(400, "invalid_environment_controller");
@@ -225,7 +256,7 @@ export async function createChatH5Server({ configPath, port = 0, environmentCont
       }
       if (request.method === "GET" && url.pathname === "/api/config" && !url.search) {
         json(response, 200, { baseUrl: config.baseUrl, userId: config.userId, agentId: config.agentId, agentVersion: config.agentVersion,
-          requestTimeoutMs: config.requestTimeoutMs, operationTimeoutMs: config.operationTimeoutMs, csrfToken: token }, config.serviceApiKey); return;
+          requestTimeoutMs: config.requestTimeoutMs, operationTimeoutMs: config.operationTimeoutMs, csrfToken: token, recordScope }, config.serviceApiKey); return;
       }
       const supplied = request.headers["x-chat-token"];
       if (typeof supplied !== "string" || !/^[0-9a-f]{64}$/.test(supplied)
@@ -258,6 +289,26 @@ export async function createChatH5Server({ configPath, port = 0, environmentCont
         catch (error) { environmentError(error); }
         finally { controlAdmitting = false; }
         json(response, 202, result, config.serviceApiKey); return;
+      }
+      const drink = DRINK_PATH.exec(url.pathname);
+      if (drink) {
+        if (!recordConfig) fail(404, "not_found");
+        queryString(url, []);
+        const write = request.method === "POST";
+        if (!write && request.method !== "GET") { response.setHeader("Allow", "GET, POST"); fail(405, "method_not_allowed"); }
+        let body;
+        if (write) {
+          body = await readBody(request);
+          if (!exactKeys(body, ["amount", "occurred_at", "timezone", "requested"])
+            || typeof body.amount !== "string" || typeof body.occurred_at !== "string"
+            || typeof body.timezone !== "string" || typeof body.requested !== "boolean") fail(400, "invalid_record_request");
+          if (controlAdmitting) fail(503, "environment_not_ready");
+          activeChatWrites++; ownsWrite = true;
+        }
+        const result = await upstream({ ...recordConfig, requestTimeoutMs: write ? config.operationTimeoutMs : config.requestTimeoutMs },
+          `/v1/drink-feedback/${drink[1]}`, { method: request.method, body, signal: controller.signal });
+        if (result.rejected) fail(result.status >= 400 ? result.status : 502, "record_request_rejected");
+        json(response, 200, recordResult(result.body), config.serviceApiKey, recordConfig.serviceApiKey); return;
       }
       if (!url.pathname.startsWith("/api/")) fail(404, "not_found");
       const selected = route(request, url);
@@ -308,7 +359,7 @@ export async function createChatH5Server({ configPath, port = 0, environmentCont
 
 async function main() {
   if (process.argv.length === 3 && process.argv[2] === "--help") {
-    process.stdout.write("node scripts/ops/chat-h5.mjs --config /ABS/private/client.json [--port 58655] [--control-config /ABS/private/control.json]\n"
+    process.stdout.write("node scripts/ops/chat-h5.mjs --config /ABS/private/client.json [--port 58655] [--control-config /ABS/private/control.json] [--record-config /ABS/private/record.json]\n"
       + "Node24; owned 0600 client JSON with owned 0700 parent, using the HTTP experience eight-field contract.\n"
       + "Loopback only. Credentials stay in this process. Clicking Send uses the configured model and may incur fees.\n"
       + "Optional --control-config connects the explicit local OWNER management binding; no automatic service action.\n"
@@ -316,7 +367,7 @@ async function main() {
   }
   const args = process.argv.slice(2), fields = {};
   for (let index = 0; index < args.length; index += 2) {
-    if (!["--config", "--port", "--control-config"].includes(args[index]) || Object.hasOwn(fields, args[index]) || !args[index + 1]) fail(400, "invalid_arguments");
+    if (!["--config", "--port", "--control-config", "--record-config"].includes(args[index]) || Object.hasOwn(fields, args[index]) || !args[index + 1]) fail(400, "invalid_arguments");
     fields[args[index]] = args[index + 1];
   }
   if (!fields["--config"] || fields["--port"] !== undefined && !/^[1-9][0-9]{0,4}$/.test(fields["--port"])
@@ -326,7 +377,8 @@ async function main() {
     const { connectEnvironmentController } = await import("./local-environment-owner.mjs");
     environmentController = await connectEnvironmentController(fields["--control-config"]);
   }
-  const app = await createChatH5Server({ configPath: fields["--config"], port: Number(fields["--port"] ?? 58655), environmentController });
+  const app = await createChatH5Server({ configPath: fields["--config"], recordConfigPath: fields["--record-config"],
+    port: Number(fields["--port"] ?? 58655), environmentController });
   process.stdout.write(`Chat H5: ${app.url}\n`);
   let stopping = false;
   const stop = async () => { if (stopping) return; stopping = true; await app.close(); };

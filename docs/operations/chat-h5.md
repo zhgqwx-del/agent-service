@@ -115,6 +115,21 @@ client JSON 复用[三轮 HTTP 客户端配置](http-experience.md#3-运行三�
 
 这份 JSON 不包含 provider key、数据库、master、admin 或 internal token。代理在服务端注入鉴权，网页不读取/编辑凭据。它仅面向本机可信操作者，不代替真实 App 的用户登录和权限验证。
 
+### 点滴记录（本机合成账号）
+
+先在独立测试环境配置 RecordService 的饮水反馈路由。RecordService 以迁移角色执行 `pnpm run record:db:migrate`，由测试账号签发方登记合成账号、本人主体和记录流。使用 RecordService 运行角色设置 `RECORD_FEEDBACK_CONFIG` 为含 `origin`、`tenantId`、`apiKey`、`id` 和数字 `version` 的 JSON，指向同租户的回环 Agent router 和无工具反馈 Agent。合成验收将 Agent 模型配置为回环 FakeVendor。
+
+在保护目录下另建 `record.json`，两项字符串字段为 `BASE_URL`（含端口的 `http://127.0.0.1` RecordService origin）和 `USER_TOKEN`（该 RecordService 认可的合成账号签名令牌）。文件权限 `0600`，直接父目录 `0700`，使用本机绝对路径。
+
+```sh
+pnpm experience:h5 --config /ABS/private/client.json \
+  --record-config /ABS/private/record.json --port 58655
+```
+
+点击顶栏「点滴记录」，输入本人饮水量。保存时间按首次提交固定。默认仅保存，勾选后才请求反馈。页面在标签页内保存原操作号，待核期间也保留原请求。刷新经原操作号只读查询。通过「重试原请求」进行确定的精确重试。正式回执与反馈结果分别显示。
+
+跨仓测试用相邻的两仓检出和独占 MySQL 8、Redis、PostgreSQL 17 运行 `pnpm run test:diandi-002`。测试环境注入 `MYSQL_TEST_URL`、`REDIS_TEST_URL` 和 `RECORD_TEST_DATABASE_URL`，签发、角色、端口和资源清理由夹具负责。
+
 ### 消息反馈与等待
 
 点击发送后，原请求与幂等键先保存在本标签页，再立即显示本机“发送中”气泡；此时尚不代表服务端已接收。服务返回匹配执行后，显示等待回复或正在回复；临时气泡按精确请求与执行、消息身份合并到服务端消息，不按文字内容去重，因此连续发送相同文字仍是两次独立请求。

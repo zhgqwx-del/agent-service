@@ -23,6 +23,8 @@ export class PageNode extends Events {
   dataset: Record<string, string> = {};
   style: Record<string, string> = {};
   hidden = false;
+  checked = false;
+  open = false;
   private disabledValue = false;
   value = "";
   title = "";
@@ -110,6 +112,8 @@ export class PageNode extends Events {
   scrollTo(options: { top?: number } | number, y?: number) { this.scrollTop = typeof options === "number" ? y ?? 0 : options.top ?? this.scrollTop; }
   getBoundingClientRect() { const top = this.parentElement ? this.parentElement.childNodes.indexOf(this) * 100 - this.parentElement.scrollTop : 0; return { x: 0, y: top, top, bottom: top + 100, left: 0, right: 600, width: 600, height: 100 }; }
   requestSubmit() { return this.emit("submit"); }
+  showModal() { this.open = true; }
+  close() { this.open = false; return this.emit("close"); }
 }
 
 class PageDocument extends PageNode {
@@ -135,7 +139,7 @@ class PageDocument extends PageNode {
 }
 
 export type PageFetch = { path: string; method: string; headers: Record<string, string>; body?: Record<string, unknown>; signal?: AbortSignal };
-export async function createChatPage(options: { storage?: Map<string, string>; fetch(request: PageFetch): Promise<Response> | Response; script?: "app.js" | "environment.js" }) {
+export async function createChatPage(options: { storage?: Map<string, string>; fetch(request: PageFetch): Promise<Response> | Response; script?: "app.js" | "environment.js"; diandi?: boolean }) {
   const html = await readFile(new URL("../../scripts/ops/chat-h5/public/index.html", import.meta.url), "utf8");
   const document = new PageDocument(html), window = new Events(), storage = options.storage ?? new Map<string, string>();
   const calls: PageFetch[] = [], timers = new Map<number, { callback: () => unknown; delay: number; interval?: boolean }>();
@@ -159,6 +163,10 @@ export async function createChatPage(options: { storage?: Map<string, string>; f
       calls.push(call); return Promise.resolve(options.fetch(call));
     },
   });
+  if (options.diandi) {
+    const source = await readFile(new URL("../../scripts/ops/chat-h5/public/diandi.js", import.meta.url), "utf8");
+    runInContext(source, context, { filename: "diandi.js" });
+  }
   const source = await readFile(new URL(`../../scripts/ops/chat-h5/public/${options.script ?? "app.js"}`, import.meta.url), "utf8");
   runInContext(source, context, { filename: options.script ?? "app.js" });
   const flush = async () => { for (let pass = 0; pass < 100; pass++) await Promise.resolve(); for (const [id, timer] of [...timers]) if (timer.delay === -1) { timers.delete(id); timer.callback(); } for (let pass = 0; pass < 20; pass++) await Promise.resolve(); };

@@ -304,3 +304,27 @@ button[hidden],[hidden]{display:none!important}
 }
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation:none!important;transition:none!important}
 }
+
+.topbar-actions{display:flex;align-items:center;gap:12px}
+.diandi-open{min-height:36px;padding:7px 13px;border:1px solid #dbe4d9;border-radius:8px;background:#eef3eb;color:var(--green);font-size:13px;font-weight:600;white-space:nowrap}
+.diandi-open:hover{background:#e1ede3}
+.diandi-dialog{width:min(420px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:24px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:inherit;box-shadow:0 18px 60px #22352b33}
+.diandi-dialog::backdrop{background:#172c2466}
+.diandi-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px}
+.diandi-heading h2{margin:0;font-size:21px;letter-spacing:.3px}
+.diandi-heading .icon-button{min-width:40px;min-height:40px}
+.diandi-label{display:block;margin-bottom:7px;font-size:13px;font-weight:600}
+.diandi-amount{display:flex;align-items:center;gap:12px;padding:0 13px;border:1px solid #d8e1d6;border-radius:9px}
+.diandi-amount input{width:100%;min-height:48px;padding:10px 0;border:0;background:transparent;color:inherit;font-size:20px}
+.diandi-amount span{color:#56685e;font-size:14px}
+.diandi-choice{display:flex;align-items:center;gap:8px;min-height:44px;margin-top:8px;font-size:14px}
+.diandi-choice input{width:17px;height:17px;accent-color:var(--green)}
+.diandi-submit{width:100%;justify-content:center;margin-top:12px}
+.diandi-dialog .send-button,.diandi-result-actions .subtle-button{min-height:40px}
+.diandi-result[data-saved=true] .diandi-summary{border-color:#d7e9d9;background:#eff6ed}
+.diandi-summary{padding:14px;border:1px solid var(--line);border-radius:9px;background:#f7f8f3}
+.diandi-saved-amount{margin-left:8px;font-variant-numeric:tabular-nums}
+.diandi-summary p{margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.6}
+.diandi-result-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:16px}
+.diandi-error{margin:4px 0 0;color:var(--danger);font-size:13px}
+@media(max-width:700px){.topbar-actions{gap:6px}.diandi-open{min-height:32px;padding:5px 9px;font-size:11px}}
