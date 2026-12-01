@@ -13,6 +13,7 @@ import { FakeVendor } from "@agent-service/testkit";
 import { createRecordAssistant, MemoryReferenceApp, type RecordRequest } from "../../../examples/record-assistant/reference.js";
 import { prepareMysqlRuntimeFixture, witnessAbsentMysqlFixtureDatabase } from "../../../test/fixtures/mysql-runtime.mjs";
 import { verifyFirstTurnResponseLoss, verifyRecordFeedback, type RecordRuntimeFixture } from "./fixtures/record-feedback-vertical.js";
+import { verifyDiandi002, verifyDiandiH5 } from "./fixtures/diandi-002.js";
 import { createSourceAuthorityExecutor } from "./fixtures/mysql-authority.js";
 import { startRouter } from "../../agent-router/src/main.js";
 import { startRunner } from "../src/main.js";
@@ -71,12 +72,14 @@ function modelText(body: Record<string, unknown>) {
   }).join("\n");
 }
 
+const diandi002 = process.env.AGENT_SERVICE_DIANDI_002 === "1";
 const suite = process.env.AGENT_SERVICE_INTEGRATION ? describe : describe.skip;
 function recordRuntimeTest(name: string, exercise: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
   it(name, async context => {
     const base = fixtureBases(), suffix = randomBytes(12).toString("hex");
     const database = `agent_service_record_test_${suffix}`, prefix = `record_reference_test_${suffix}`, mysqlUrl = at(base.sql, database);
-    const owner = { tenantId: "record-reference-tenant", userId: "alice" };
+    const owner = diandi002 ? { tenantId: "fixture-tenant", userId: "owner-a" }
+      : { tenantId: "record-reference-tenant", userId: "alice" };
     const key = `record-reference-${randomBytes(24).toString("hex")}`, providerKey = "record-reference-fake-key";
     const internalToken = randomBytes(32).toString("hex"), master = randomBytes(32).toString("hex");
     const lifetime = new AbortController(), signal = AbortSignal.any([context.signal, lifetime.signal]);
@@ -249,6 +252,12 @@ function recordRuntimeTest(name: string, exercise: (runtime: RecordRuntimeFixtur
 
 // The synthetic App runs through the same real router and runner listeners as DIANDI.
 suite("record assistant reference through real router/Pi/MySQL/Redis", () => {
+  if (diandi002) {
+    // Starts PostgreSQL-backed siblings, exercises two turns, restarts Memory and cold-reads Agent.
+    recordRuntimeTest("DIANDI-002 AC01 AC02 AC03 three-service drinking record", verifyDiandi002, 60_000);
+    recordRuntimeTest("DIANDI-002 AC04 AC05 AC06 Chat H5 real drinking record", verifyDiandiH5, 60_000);
+    return;
+  }
   recordRuntimeTest("keeps one topic history, record versions and saved results across three SDK turns and exact replay",
     async ({ owner, connection, agent, vendor, trackSession, openCold }) => {
       const { signal } = connection;

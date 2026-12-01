@@ -1125,6 +1125,7 @@
       const config = await api("/api/config");
       if (!config.csrfToken || typeof config.csrfToken !== "string") throw new Error("本地代理未返回页面令牌。");
       state.config = config;
+      if (typeof initializeDrinkRecord === "function") initializeDrinkRecord(config, api);
       $("agent-label").textContent = `Agent ${config.agentId} · v${config.agentVersion || "默认"} · 用户 ${config.userId}`;
       $("endpoint-label").textContent = config.baseUrl || "本地代理";
       $("reload-sessions").disabled = false;
