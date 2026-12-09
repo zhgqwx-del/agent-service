@@ -13,7 +13,7 @@ const entityId = "self-entity";
 const feedbackKey = "diandi-feedback-signed";
 const sourceId = "source-current";
 const sourceGroupId = "group-current";
-const session = { id: sessionId, agentId, agentVersion: 1, tenantId, userId } as Session;
+const session = { id: sessionId, agentId, agentVersion: 1, tenantId, userId, metadata: {} } as Session;
 const config = {
   origin: "http://127.0.0.1:8768", tenantId, agentId, agentVersion: 1, signingKey,
   accounts: [{ ownerId: userId, entityId, token: "synthetic-adapter-grant" }],

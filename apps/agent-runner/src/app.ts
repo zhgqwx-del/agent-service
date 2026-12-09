@@ -184,7 +184,7 @@ import {
   INTERNAL_PROVIDER_GATEWAY_READY_PATH, INTERNAL_PROVIDER_GATEWAY_ACK_HEADER, INTERNAL_PROVIDER_GATEWAY_ACK_VALUE,
   providerGatewayIdentitiesEqual, readProviderGatewayJson,
 } from "@agent-service/protocol";
-import { evidenceTurnId, resolveSseLimits, type SseResourceLimits } from "@agent-service/core";
+import { evidenceTurnId, isEvidenceLifecycleSession, resolveSseLimits, type SseResourceLimits } from "@agent-service/core";
 import { SseAdmission, sseResponse, type SsePermit } from "./sse.js";
 import type { DiandiHistoryAdapter } from "./diandi-history.js";
 
@@ -1914,11 +1914,12 @@ export function createApp(deps: AppDeps) {
     const session = await deps.host.getSession(principal, c.req.param("id"));
     const q = await parse(ItemListQuery, c.req.query());
     const data = await deps.store.listItems(session.id, { turnId: q.turnId, afterSeq: q.afterSeq, limit: q.limit });
-    const derived = data.filter(item => item.type !== "userMessage");
-    if (derived.length) {
-      const current = evidenceTurnId(session) || derived.every(item => item.seq <= session.lastSeq)
+    if (data.length) {
+      const current = evidenceTurnId(session) || data.every(item => item.seq <= session.lastSeq)
         ? session : await deps.host.getSession(principal, session.id);
-      if (evidenceTurnId(current)) await deps.host.assertEvidenceOutput(principal, current, c.req.raw.signal);
+      if (evidenceTurnId(current) && (isEvidenceLifecycleSession(current) || data.some(item => item.type !== "userMessage"))) {
+        await deps.host.assertEvidenceOutput(principal, current, c.req.raw.signal);
+      }
     }
     return c.json({ data });
   });

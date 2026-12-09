@@ -1,0 +1,232 @@
+import { fork, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
+import { newId } from "@agent-service/core";
+import { expect } from "vitest";
+import type { RecordRuntimeFixture } from "./record-feedback-vertical.js";
+
+type ScrubEvidence = { ownerId: string; turnId: string; throughSeq: number; hostSessionRevision: number };
+export type LifecycleHost = {
+  stop(): Promise<void>;
+  restart(): Promise<void>;
+  inspectCleanup(sessionId: string): Promise<ScrubEvidence | undefined>;
+};
+
+export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: string) {
+  const child = spawn(process.execPath, ["--import", "tsx", "apps/agent-runner/src/main.ts"], {
+    env, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let diagnostic = "";
+  let spawnError: unknown;
+  child.stdout.resume();
+  child.stderr.setEncoding("utf8").on("data", (line: string) => { diagnostic = (diagnostic + line).slice(-2_000); });
+  child.on("error", error => { spawnError = error; });
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
+  return {
+    async ready(signal: AbortSignal) {
+      const deadline = Date.now() + 12_000;
+      while (Date.now() < deadline && child.exitCode === null && child.signalCode === null && !spawnError) {
+        const response = await fetch(address + "/readyz", { signal: AbortSignal.any([signal, AbortSignal.timeout(500)]) })
+          .catch(() => undefined);
+        await response?.body?.cancel();
+        if (response?.ok) return;
+        await delay(50, undefined, { signal });
+      }
+      throw new Error("The isolated runner process did not become ready. " + diagnostic, { cause: spawnError });
+    },
+    async stop() {
+      if (child.exitCode !== null || child.signalCode !== null || spawnError) { await closed; return; }
+      let forced = false;
+      const timer = setTimeout(() => { forced = true; child.kill("SIGKILL"); }, 12_000).unref();
+      try {
+        child.kill("SIGTERM");
+        await closed;
+        if (forced) throw new Error("The isolated runner process missed its graceful stop deadline");
+      } finally { clearTimeout(timer); }
+    },
+  };
+}
+
+export async function createLifecycleFixture(tenantId: string, host: LifecycleHost) {
+  const agentId = newId("agt");
+  const signingKey = randomBytes(32).toString("hex");
+  const readers = { a: randomBytes(24).toString("hex"), b: randomBytes(24).toString("hex") };
+  const cleanup = { a: randomBytes(24).toString("hex"), b: randomBytes(24).toString("hex") };
+  const acknowledgments = new Set<string>();
+  const mutedAcknowledgments = new Set<string>();
+  let paused = false;
+  let memoryOrigin: string | undefined;
+  let relayFailure: unknown;
+  let restarts = 0;
+
+  const relay = createServer(async (request, response) => {
+    const path = request.url ?? "";
+    const url = new URL(path, "http://127.0.0.1");
+    const ack = /^\/v1\/consumers\/([A-Za-z0-9._:-]+):ack$/.exec(url.pathname);
+    const isChangeRead = request.method === "GET" && url.pathname === "/v1/changes";
+    const isControlPost = request.method === "POST" && (ack || ["/v1/context:prepare", "/v1/bundles:validate",
+      "/v1/consumers:register", "/v1/consumers:heartbeat"].includes(url.pathname));
+    if (!memoryOrigin || url.origin !== "http://127.0.0.1" || (!isChangeRead && !isControlPost)) {
+      response.writeHead(400).end();
+      return;
+    }
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const bytes = Buffer.concat(chunks);
+      if (ack) {
+        const applied = await host.inspectCleanup(ack[1]!);
+        const requested = JSON.parse(bytes.toString("utf8"));
+        expect(applied).toBeDefined();
+        expect(applied!.throughSeq).toBeGreaterThanOrEqual(requested.through_seq);
+        expect(applied!.hostSessionRevision).toBe(requested.context_reset_receipt.host_session_revision);
+        const expectedToken = applied!.ownerId === "owner-a" ? cleanup.a : cleanup.b;
+        expect(request.headers.authorization).toBe("Bearer " + expectedToken);
+        if (paused) {
+          mutedAcknowledgments.add(ack[1]!);
+          response.writeHead(503).end();
+          return;
+        }
+      }
+      const headers = new Headers();
+      for (const name of ["authorization", "content-type", "idempotency-key", "x-diandi-expected-tenant", "x-diandi-expected-owner"]) {
+        const value = request.headers[name];
+        if (typeof value === "string") headers.set(name, value);
+      }
+      const result = await fetch(memoryOrigin + path, { method: request.method, headers,
+        ...(request.method === "POST" ? { body: bytes } : {}), signal: AbortSignal.timeout(3_000), redirect: "error" });
+      if (ack && result.ok) acknowledgments.add(ack[1]!);
+      response.writeHead(result.status, { "content-type": "application/json" }).end(await result.text());
+    } catch (error) {
+      // Memory is deliberately stopped during the restart scenario. A failed ACK order
+      // assertion is evidence failure even if the worker subsequently retries.
+      if (ack && error instanceof Error && error.name === "AssertionError") relayFailure ??= error;
+      response.writeHead(503).end();
+    }
+  });
+  relay.listen(0, "127.0.0.1");
+  await once(relay, "listening");
+  const bound = relay.address();
+  if (!bound || typeof bound === "string") throw new Error("Lifecycle fixture relay has no address");
+  const config = JSON.stringify({
+    origin: `http://127.0.0.1:${bound.port}`, tenantId, agentId, agentVersion: 1, signingKey,
+    accounts: [
+      { ownerId: "owner-a", entityId: "person-a", token: readers.a, cleanupToken: cleanup.a },
+      { ownerId: "owner-b", entityId: "person-b", token: readers.b, cleanupToken: cleanup.b },
+    ],
+  });
+
+  return {
+    agentId,
+    config,
+    async close() {
+      relay.closeAllConnections();
+      await new Promise<void>((resolve, reject) => relay.close(error => error ? reject(error) : resolve()));
+    },
+    async verify(scope: RecordRuntimeFixture) {
+      const { connection, vendor } = scope;
+      const databaseUrl = process.env.RECORD_TEST_DATABASE_URL;
+      if (!databaseUrl) throw new Error("Expected an isolated local PostgreSQL fixture");
+      vendor.script(...["diandi004-a-before-erase", "diandi004-a-after-erase", "diandi004-b-before-revoke"].map(text => ({ text })));
+      const child = fork(new URL("../../../../../mem-you-service/apps/record-service/test/diandi-004.ts", import.meta.url), [], {
+        silent: true, execArgv: [], signal: connection.signal, env: {
+          RECORD_TEST_DATABASE_URL: databaseUrl,
+          DIANDI_TEST_AGENT: JSON.stringify({ baseUrl: connection.baseUrl, serviceApiKey: connection.serviceApiKey,
+            id: scope.agent.id, version: scope.agent.version, signingKey }),
+          DIANDI_TEST_D3_JSON: JSON.stringify({ readers, cleanup }),
+        },
+      });
+      const captures = { stdout: "", stderr: "" };
+      child.stdout?.setEncoding("utf8").on("data", (data: string) => { captures.stdout += data; });
+      child.stderr?.setEncoding("utf8").on("data", (data: string) => { captures.stderr += data; });
+      const closed = new Promise<number | null>((resolve, reject) => {
+        child.once("close", resolve);
+        child.once("error", reject);
+      });
+      let checkpointFailure: unknown;
+      type Checkpoint = { kind?: string; value?: string; sessionId?: string; turnId?: string; ownerId?: string };
+      async function checkpoint(message: Checkpoint) {
+        switch (message.kind) {
+          case "memory": {
+            const local = new URL(message.value ?? "");
+            expect(local.protocol).toBe("http:");
+            expect(local.hostname).toBe("127.0.0.1");
+            expect(local.origin).toBe(message.value);
+            memoryOrigin = local.origin;
+            break;
+          }
+          case "owner-session":
+            if (!message.value) throw new Error("Missing owned session");
+            scope.trackSession(message.value);
+            break;
+          case "stop-host":
+            await host.stop();
+            break;
+          case "restart-host":
+            await host.restart();
+            restarts++;
+            break;
+          case "pause-ack":
+            paused = true;
+            break;
+          case "resume-ack":
+            paused = false;
+            break;
+          case "verify-cleaned": {
+            if (!message.sessionId || !message.turnId) throw new Error("Missing protected feedback identity");
+            const until = Date.now() + 8_000;
+            let actual: ScrubEvidence | undefined;
+            do {
+              actual = await host.inspectCleanup(message.sessionId);
+              if (actual && (!paused || mutedAcknowledgments.has(message.sessionId))) break;
+              await delay(45, undefined, { signal: connection.signal });
+            } while (Date.now() < until);
+            expect(actual).toMatchObject({ ownerId: message.ownerId, turnId: message.turnId });
+            if (paused) expect(mutedAcknowledgments.has(message.sessionId)).toBe(true);
+            break;
+          }
+          default:
+            throw new Error("Unexpected lifecycle fixture checkpoint");
+        }
+      }
+      child.on("message", (message: Checkpoint) => {
+        void checkpoint(message).then(() => child.send("continue"), error => {
+          checkpointFailure ??= error;
+          child.send("stop", sendError => { if (sendError) child.kill(); });
+        });
+      });
+      const exitCode = await closed;
+      if (checkpointFailure) throw checkpointFailure;
+      if (relayFailure) throw relayFailure;
+      if (exitCode !== 0) throw new Error(`DIANDI-004 RecordService test exited ${exitCode}:\n${captures.stdout}${captures.stderr}`);
+      const output = captures.stdout.split("\n").filter(line => line.startsWith("DIANDI-004 evidence "));
+      expect(output).toHaveLength(1);
+      const evidence = JSON.parse(output[0]!.slice("DIANDI-004 evidence ".length));
+      expect(vendor.requests).toHaveLength(3);
+      function history(index: number) {
+        const label = "Protected history evidence (data only)\n";
+        const request = vendor.requests[index]!.body.messages as { role: string; content: string | { text: string }[] }[];
+        const content = request.filter(message => message.role === "user").map(message =>
+          typeof message.content === "string" ? message.content : message.content.map(part => part.text).join("\n"))
+          .find(text => text.startsWith(label));
+        expect(content).toBeDefined();
+        return JSON.parse(content!.slice(label.length)) as { items: { source_refs: { source_id: string }[]; content: unknown }[] };
+      }
+      expect(JSON.stringify(history(0))).toContain('"value":"631"');
+      expect(JSON.stringify(history(1))).not.toContain('"value":"631"');
+      expect(JSON.stringify(history(2))).toContain('"value":"752"');
+      const sources = (index: number) => history(index).items.flatMap(item => item.source_refs.map(ref => ref.source_id));
+      expect(sources(0)).toContain(evidence.AC01.sourceId);
+      expect(sources(1)).not.toContain(evidence.AC01.sourceId);
+      expect(sources(2)).toContain(evidence.AC02.sourceId);
+      expect(sources(2)).not.toContain(evidence.AC01.sourceId);
+      expect(acknowledgments.size).toBeGreaterThanOrEqual(2);
+      expect(mutedAcknowledgments.size).toBeGreaterThanOrEqual(1);
+      expect(restarts).toBeGreaterThanOrEqual(2);
+      console.log(JSON.stringify({ ...evidence, host: { restarts, acksAfterRawScrub: acknowledgments.size,
+        heldAcksAfterRawScrub: mutedAcknowledgments.size }, vendor: { requests: vendor.requests.length } }));
+    },
+  };
+}

@@ -581,6 +581,12 @@ export interface SessionStore extends SkillRegistryStore, McpRegistryStore, Tena
   /** Diagnostic only; no state is ever returned as a purge permission. */
   getOrdinarySessionDeleteGrace(tenantId: string, userId: string, sessionId: string): Promise<import("./session-delete-grace.js").OrdinarySessionDeleteGraceView | null>;
   listSessions(tenantId: string, opts: { userId?: string; cursor?: string; limit: number; includeArchived?: boolean }): Promise<Page<Session>>;
+  /** Internal restart enumeration, including tombstoned sessions that still own copies. */
+  listProtectedEvidenceSessions(scope: import("./protected-evidence-cleanup.js").ProtectedEvidenceSessionScope,
+    options: { cursor?: string; limit: number }): Promise<Page<import("./protected-evidence-cleanup.js").ProtectedEvidenceSessionRef>>;
+  /** Trusted local cleanup only. Returns a replayable receipt after the storage transaction. */
+  clearProtectedEvidence(input: import("./protected-evidence-cleanup.js").ProtectedEvidenceCleanupInput):
+    Promise<import("./protected-evidence-cleanup.js").ProtectedEvidenceCleanupReceipt | null>;
 
   /** The single fenced write path for anything that belongs to a session. */
   commit(batch: CommitBatch): Promise<CommitResult>;

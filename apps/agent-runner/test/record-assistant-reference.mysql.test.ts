@@ -4,17 +4,19 @@ import type { Server as HttpServer } from "node:http";
 import { createConnection as createSocket, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import mysql, { type Connection, type RowDataPacket } from "mysql2/promise";
 import { Redis } from "ioredis";
 import { describe, expect, it, vi } from "vitest";
 import { AgentDefinition } from "@agent-service/protocol";
-import { MysqlSessionStore } from "@agent-service/store";
+import { MysqlSessionStore, redisSessionKeys } from "@agent-service/store";
 import { FakeVendor } from "@agent-service/testkit";
 import { createRecordAssistant, MemoryReferenceApp, type RecordRequest } from "../../../examples/record-assistant/reference.js";
 import { prepareMysqlRuntimeFixture, witnessAbsentMysqlFixtureDatabase } from "../../../test/fixtures/mysql-runtime.mjs";
 import { verifyFirstTurnResponseLoss, verifyRecordFeedback, type RecordRuntimeFixture } from "./fixtures/record-feedback-vertical.js";
 import { verifyDiandi002, verifyDiandiH5 } from "./fixtures/diandi-002.js";
 import { createHistoryFixture } from "./fixtures/diandi-003.js";
+import { createLifecycleFixture, startLifecycleRunnerProcess } from "./fixtures/diandi-004.js";
 import { createSourceAuthorityExecutor } from "./fixtures/mysql-authority.js";
 import { startRouter } from "../../agent-router/src/main.js";
 import { startRunner } from "../src/main.js";
@@ -75,12 +77,13 @@ function modelText(body: Record<string, unknown>) {
 
 const diandi002 = process.env.AGENT_SERVICE_DIANDI_002 === "1";
 const diandi003 = process.env.AGENT_SERVICE_DIANDI_003 === "1";
+const diandi004 = process.env.AGENT_SERVICE_DIANDI_004 === "1";
 const suite = process.env.AGENT_SERVICE_INTEGRATION ? describe : describe.skip;
-function recordRuntimeTest(name: string, exercise: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
+function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
   it(name, async context => {
     const base = fixtureBases(), suffix = randomBytes(12).toString("hex");
     const database = `agent_service_record_test_${suffix}`, prefix = `record_reference_test_${suffix}`, mysqlUrl = at(base.sql, database);
-    const owner = diandi002 || diandi003 ? { tenantId: "fixture-tenant", userId: "owner-a" }
+    const owner = diandi002 || diandi003 || diandi004 ? { tenantId: "fixture-tenant", userId: "owner-a" }
       : { tenantId: "record-reference-tenant", userId: "alice" };
     const key = `record-reference-${randomBytes(24).toString("hex")}`, providerKey = "record-reference-fake-key";
     const internalToken = randomBytes(32).toString("hex"), master = randomBytes(32).toString("hex");
@@ -97,7 +100,8 @@ function recordRuntimeTest(name: string, exercise: (runtime: RecordRuntimeFixtur
     let admin: Connection | undefined, redis: Redis | undefined, cold: MysqlSessionStore | undefined;
     let runtime: Awaited<ReturnType<typeof prepareMysqlRuntimeFixture>> | undefined;
     let runner: Awaited<ReturnType<typeof startRunner>> | undefined, router: Awaited<ReturnType<typeof startRouter>> | undefined;
-    let history: Awaited<ReturnType<typeof createHistoryFixture>> | undefined;
+    let runnerProcess: ReturnType<typeof startLifecycleRunnerProcess> | undefined;
+    let history: Awaited<ReturnType<typeof createHistoryFixture | typeof createLifecycleFixture>> | undefined;
     let scratch: string | undefined, serverUuid = "";
     const sessions = new Set<string>();
     let createAttempted = false, created = false, redisOwned = false, runtimeReleased = false, passed = false;
@@ -130,6 +134,7 @@ function recordRuntimeTest(name: string, exercise: (runtime: RecordRuntimeFixtur
         await clean(() => router!.close()); await clean(() => closed);
       }
       if (runner) await clean(() => runner!.close());
+      if (runnerProcess) await clean(() => runnerProcess!.stop());
       await clean(() => vendor.stop());
       if (history) await clean(() => history!.close());
       for (const name of signals) for (const listener of routerListeners.get(name) ?? []) process.off(name, listener);
@@ -167,7 +172,7 @@ function recordRuntimeTest(name: string, exercise: (runtime: RecordRuntimeFixtur
       const vendorUrl = await start(() => vendor.start(), () => {});
       const port = await unusedPort(); check();
       if (diandi003) history = await createHistoryFixture(owner.tenantId);
-      await start(() => startRunner({ NODE_ENV: "test", STORE: "mysql", ...runtime!.runtimeEnv,
+      const runnerEnvironment = () => ({ NODE_ENV: "test", STORE: "mysql", ...runtime!.runtimeEnv,
         RUNNER_HOST: "127.0.0.1", RUNNER_PORT: String(port), RUNNER_ADDR: `127.0.0.1:${port}`, RUNNER_ID: `record-${suffix}`,
         BOOTSTRAP_API_KEY: key, BOOTSTRAP_TENANT_ID: owner.tenantId, SECRETS_MASTER_KEY: master,
         INTERNAL_ROUTER_TOKEN: internalToken, PLATFORM_PROVIDER: "deepseek", DEFAULT_MODEL: "deepseek-chat",
@@ -175,7 +180,69 @@ function recordRuntimeTest(name: string, exercise: (runtime: RecordRuntimeFixtur
         REDIS_NAMESPACE_ID: `record_reference_${suffix}`, BLOB_STORE: "filesystem", BLOB_FILESYSTEM_SINGLE_RUNNER: "1",
         BLOB_DIR: join(scratch!, "blobs"), LEASE_TTL_MS: "10000", LEASE_HOLD_MS: "20", SSE_HEARTBEAT_MS: "60000",
         ...(history ? { RUNNER_DIANDI_HISTORY_JSON: history.config } : {}),
-      }), value => { runner = value; });
+      });
+      const startBoundRunner = () => start(() => startRunner(runnerEnvironment()), value => { runner = value; });
+      if (diandi004) {
+        history = await createLifecycleFixture(owner.tenantId, {
+          async stop() {
+            check();
+            if (runnerProcess) {
+              await runnerProcess.stop();
+              runnerProcess = undefined;
+              return;
+            }
+            if (!runner) throw new Error("No owned runner to stop");
+            const server = runner.server as HttpServer;
+            const closed = server.listening ? new Promise<void>(resolve => server.once("close", resolve)) : Promise.resolve();
+            await runner.close();
+            await closed;
+            expect(server.listening).toBe(false);
+            runner = undefined;
+          },
+          async restart() {
+            check();
+            if (runner || runnerProcess) throw new Error("The owned runner is still running");
+            const address = `http://127.0.0.1:${port}`;
+            runnerProcess = startLifecycleRunnerProcess(runnerEnvironment(), address);
+            await runnerProcess.ready(signal);
+            const deadline = Date.now() + 6_000;
+            while (Date.now() < deadline) {
+              if (router?.registry.list().some(target => target.url === address && target.healthy)) return;
+              await delay(50, undefined, { signal });
+            }
+            throw new Error("Router did not recover the restarted runner");
+          },
+          async inspectCleanup(sessionId) {
+            const [sessions] = await admin!.query<RowDataPacket[]>(`SELECT user_id,metadata FROM \`${database}\`.sessions
+              WHERE session_id=? AND tenant_id=?`, [sessionId, owner.tenantId]);
+            const row = sessions[0];
+            const durable = row?.metadata?.__protectedEvidenceCleanup;
+            if (!durable) return;
+            expect(row?.metadata?.__protectedEvidenceLifecycle).toBe(true);
+            expect(row?.metadata?.__protectedEvidenceTurn).toMatch(/^turn_/);
+            const turnId = String(row?.metadata?.__protectedEvidenceTurn);
+            const [items] = await admin!.query<RowDataPacket[]>(`SELECT item_id FROM \`${database}\`.items WHERE session_id=?`, [sessionId]);
+            expect(items).toEqual([]);
+            const [turns] = await admin!.query<RowDataPacket[]>(`SELECT status, body FROM \`${database}\`.turns WHERE session_id=? AND turn_id=?`, [sessionId, turnId]);
+            expect(turns).toHaveLength(1);
+            expect(turns[0]?.status).toBe("failed");
+            expect(turns[0]?.body?.partialText).toBeUndefined();
+            const [events] = await admin!.query<RowDataPacket[]>(`SELECT type, body FROM \`${database}\`.events WHERE session_id=?`, [sessionId]);
+            expect(events.some(event => event.type.startsWith("item/"))).toBe(false);
+            const eventBodies = JSON.stringify(events);
+            expect(eventBodies).not.toContain("diandi004-a-before-erase");
+            expect(eventBodies).not.toContain("diandi004-b-before-revoke");
+            expect(eventBodies).not.toMatch(/"amount":"(?:432|514)"/);
+            const hotEvents = JSON.stringify(await redis!.xrange(redisSessionKeys(sessionId, prefix).stream, "-", "+"));
+            expect(hotEvents).not.toContain("item/completed");
+            expect(hotEvents).not.toContain("diandi004-a-before-erase");
+            expect(hotEvents).not.toContain("diandi004-b-before-revoke");
+            return { ownerId: String(row?.user_id), turnId, throughSeq: Number(durable.throughSeq),
+              hostSessionRevision: Number(durable.hostSessionRevision) };
+          },
+        });
+      }
+      await startBoundRunner();
       const runnerUrl = await listeningUrl(runner!.server as HttpServer); check();
       expect(runner!.cfg.STORE).toBe("mysql"); expect(runner!.cfg.REDIS_URL).toBe(base.redis.toString());
       for (const enabled of [runner!.cfg.BLOB_CLEANUP_ENABLED, runner!.cfg.ERASURE_WORKER_ENABLED,
@@ -215,7 +282,9 @@ function recordRuntimeTest(name: string, exercise: (runtime: RecordRuntimeFixtur
           return cold;
         },
       };
-      await (history ? history.verify(fixture) : exercise(fixture));
+      if (history) await history.verify(fixture);
+      else if (exercise) await exercise(fixture);
+      else throw new Error("Record runtime test has no scenario");
       expect(await ownedKeys(redis, prefix)).not.toEqual([]);
       check(); passed = true;
     } catch (error) { failures.push(error); }
@@ -267,6 +336,10 @@ function recordRuntimeTest(name: string, exercise: (runtime: RecordRuntimeFixtur
 
 // The synthetic App runs through the same real router and runner listeners as DIANDI.
 suite("record assistant reference through real router/Pi/MySQL/Redis", () => {
+  if (diandi004) {
+    recordRuntimeTest("DIANDI-004 AC01–AC04 durable drinking history cleanup and restart", undefined, 160_000);
+    return;
+  }
   if (diandi003) {
     recordRuntimeTest("DIANDI-003 AC01–AC04 authorized historical drinking feedback", async () => {
       throw new Error("Expected the DIANDI-003 history fixture");

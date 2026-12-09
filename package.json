@@ -16,6 +16,7 @@
     "test:record-assistant-reference": "node scripts/run-required-suite.mjs packages/sdk/test/record-assistant-reference.test.ts",
     "test:diandi-002": "vitest run test/chat-h5-diandi.test.ts && AGENT_SERVICE_DIANDI_002=1 node scripts/run-required-integration-suite.mjs apps/agent-runner/test/record-assistant-reference.mysql.test.ts",
     "test:diandi-003": "AGENT_SERVICE_DIANDI_003=1 node scripts/run-required-integration-suite.mjs apps/agent-runner/test/record-assistant-reference.mysql.test.ts",
+    "test:diandi-004": "AGENT_SERVICE_DIANDI_004=1 node scripts/run-required-integration-suite.mjs apps/agent-runner/test/record-assistant-reference.mysql.test.ts",
     "test:record-assistant-reference-mysql": "node scripts/run-required-integration-suite.mjs apps/agent-runner/test/record-assistant-reference.mysql.test.ts",
     "experience:http": "node scripts/ops/http-experience.mjs",
     "experience:h5": "node scripts/ops/chat-h5.mjs",

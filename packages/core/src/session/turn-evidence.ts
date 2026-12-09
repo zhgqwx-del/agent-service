@@ -1,8 +1,17 @@
-import { protectedEvidenceTurnMetadataKey, type Principal, type Session, type Turn } from "@agent-service/protocol";
+import {
+  protectedEvidenceCleanupMetadataKey, protectedEvidenceLifecycleMetadataKey, protectedEvidenceTurnMetadataKey,
+  type Principal, type Session, type Turn,
+} from "@agent-service/protocol";
 
 /** Internal metadata written alongside canonical turn/session state. */
 export const evidenceTurnKey = protectedEvidenceTurnMetadataKey;
 export const evidenceBundleKey = "__protectedEvidenceBundle";
+export const evidenceLifecycleKey = protectedEvidenceLifecycleMetadataKey;
+export const evidenceCleanupKey = protectedEvidenceCleanupMetadataKey;
+
+export function isEvidenceLifecycleSession(session: Session): boolean {
+  return session.metadata?.[evidenceLifecycleKey] === true;
+}
 
 export function evidenceTurnId(session: Session): string | undefined {
   const turnId = session.metadata?.[evidenceTurnKey];
@@ -18,6 +27,8 @@ export interface TurnEvidenceAuthority {
   /** Metadata with transport authorization removed, safe for the durable turn. */
   publicMetadata: Record<string, unknown>;
   assertDestination(target: Parameters<typeof fetch>[0]): void;
+  /** Register the consumer before the first host copy is written. */
+  register?(signal: AbortSignal): Promise<void>;
   prepare(turnId: string, signal: AbortSignal): Promise<{ bundleId: string; canonicalInjection: string }>;
 }
 

@@ -35,7 +35,8 @@ const reportDir = resolve(ROOT, ".local-run");
 // Preserve existing store report names; runner files may share their basename with a store suite.
 // Keep both execution records instead of letting the later layer silently overwrite the first.
 const reportName = storeSuite ? relativeTestFile.split("/").at(-1) : relativeTestFile.replaceAll("/", "__");
-const variant = process.env.AGENT_SERVICE_DIANDI_003 === "1" ? ".diandi-003"
+const variant = process.env.AGENT_SERVICE_DIANDI_004 === "1" ? ".diandi-004"
+  : process.env.AGENT_SERVICE_DIANDI_003 === "1" ? ".diandi-003"
   : process.env.AGENT_SERVICE_DIANDI_002 === "1" ? ".diandi-002" : "";
 const reportFile = resolve(reportDir, `${reportName}${variant}.json`);
 await mkdir(reportDir, { recursive: true });

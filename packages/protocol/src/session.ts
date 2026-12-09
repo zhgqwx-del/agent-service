@@ -6,6 +6,8 @@ import { SkillOverrides } from "./skill.js";
 
 /** Server-owned marker shared by turn admission and export capture. */
 export const protectedEvidenceTurnMetadataKey = "__protectedEvidenceTurn";
+export const protectedEvidenceLifecycleMetadataKey = "__protectedEvidenceLifecycle";
+export const protectedEvidenceCleanupMetadataKey = "__protectedEvidenceCleanup";
 
 export const SessionStatus = z.discriminatedUnion("type", [
   z.object({ type: z.literal("idle") }),

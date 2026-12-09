@@ -1,10 +1,12 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type { TurnEvidenceAuthority, TurnEvidenceGate } from "@agent-service/core";
+import { isEvidenceLifecycleSession, type TurnEvidenceAuthority, type TurnEvidenceGate } from "@agent-service/core";
 import { ApiError, type Principal, type Session } from "@agent-service/protocol";
+import type { SessionStore } from "@agent-service/store";
 import { z } from "zod";
 
 const id = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const bearer = z.string().regex(/^[^\s,]{1,2048}$/);
 const configSchema = z.object({
   origin: z.string(),
   tenantId: id,
@@ -14,7 +16,8 @@ const configSchema = z.object({
   accounts: z.array(z.object({
     ownerId: id,
     entityId: id,
-    token: z.string().regex(/^[^\s,]{1,2048}$/),
+    token: bearer,
+    cleanupToken: bearer.optional(),
   }).strict()).min(1),
 }).strict();
 const descriptor = z.object({ entityId: id, sourceId: id, sourceGroupId: id, signature: digest }).strict();
@@ -33,6 +36,14 @@ const injection = z.object({
 const validation = z.object({
   results: z.tuple([z.object({ bundle_id: id, status: z.string() })]),
 });
+const consumer = z.object({ consumer_id: id, state: z.literal("ACTIVE") });
+const changes = z.object({ changes: z.array(z.object({
+  change_seq: z.number().int().positive().safe(),
+  event_type: z.enum(["source_erased", "grant_revoked"]),
+  bundle_ids: z.array(id).max(64),
+  requires_context_reset: z.literal(true),
+})).max(1) });
+type AwaitLocalCleanup = (principal: Principal, sessionId: string, turnId: string, signal: AbortSignal) => Promise<boolean>;
 const loopback = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 const unavailable = () => new ApiError("draining", "Protected history is unavailable.");
 const denied = () => new ApiError("forbidden", "Protected history is unavailable.");
@@ -45,6 +56,7 @@ function parseJson(raw: string): unknown {
 export interface DiandiHistoryAdapter extends TurnEvidenceGate {
   authorize(principal: Principal, session: Session, metadata: Record<string, unknown>,
     idempotencyKey: string | undefined): TurnEvidenceAuthority;
+  startCleanup(store: SessionStore, settle: AwaitLocalCleanup, reportError?: () => void): { stop(): Promise<void> } | undefined;
 }
 
 /** The concrete adapter belongs to the trusted runner composition, outside SessionHost. */
@@ -62,7 +74,8 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
   }
   const origin = endpoint.origin;
   const accounts = new Map(cfg.accounts.map(account => [account.ownerId, account]));
-  if (accounts.size !== cfg.accounts.length || new Set(cfg.accounts.map(account => account.token)).size !== cfg.accounts.length) {
+  const tokens = cfg.accounts.flatMap(account => account.cleanupToken ? [account.token, account.cleanupToken] : [account.token]);
+  if (accounts.size !== cfg.accounts.length || new Set(tokens).size !== tokens.length) {
     throw new Error("Protected history requires distinct account grants");
   }
   const signingKey = Buffer.from(cfg.signingKey, "hex");
@@ -73,15 +86,17 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
     return accounts.get(principal.userId);
   }
 
-  async function post(path: string, principal: Principal, token: string, payload: object, signal: AbortSignal | undefined, key?: string) {
+  async function call(path: string, principal: Principal, token: string, signal: AbortSignal | undefined,
+    request?: { payload: object; key?: string }) {
     try {
       const deadline = AbortSignal.timeout(2_500);
       const response = await fetch(new URL(path, origin), {
-        method: "POST", redirect: "error",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json",
+        method: request ? "POST" : "GET", redirect: "error",
+        headers: { authorization: `Bearer ${token}`,
+          ...(request ? { "content-type": "application/json" } : {}),
           "x-diandi-expected-tenant": principal.tenantId, "x-diandi-expected-owner": principal.userId,
-          ...(key ? { "idempotency-key": key } : {}) },
-        body: JSON.stringify(payload), signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
+          ...(request?.key ? { "idempotency-key": request.key } : {}) },
+        body: request ? JSON.stringify(request.payload) : undefined, signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -94,7 +109,60 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
     }
   }
 
+  function startCleanup(store: SessionStore, settle: AwaitLocalCleanup, reportError?: () => void) {
+    const cleanupAccounts = cfg.accounts.flatMap(account => account.cleanupToken ? [{ ...account, cleanupToken: account.cleanupToken }] : []);
+    if (!cleanupAccounts.length) return;
+    const stop = new AbortController();
+    let active: Promise<void> | undefined;
+    async function sweep() {
+      for (const account of cleanupAccounts) {
+        const scope = { tenantId: cfg.tenantId, userId: account.ownerId, agentId: cfg.agentId, agentVersion: cfg.agentVersion };
+        let cursor: string | undefined;
+        do {
+          if (stop.signal.aborted) return;
+          const page = await store.listProtectedEvidenceSessions(scope, { cursor, limit: 20 });
+          for (const reference of page.data) {
+            if (stop.signal.aborted) return;
+            const consumerId = encodeURIComponent(reference.sessionId);
+            const result = changes.safeParse(await call(`/v1/changes?consumer_id=${consumerId}&limit=1`,
+              scope, account.cleanupToken, stop.signal));
+            const change = result.success ? result.data.changes[0] : undefined;
+            if (!change || stop.signal.aborted) continue;
+            const receipt = await store.clearProtectedEvidence({ ...scope, ...reference, throughSeq: change.change_seq });
+            if (!receipt || stop.signal.aborted) continue;
+            if (!await settle(scope, reference.sessionId, reference.turnId, stop.signal) || stop.signal.aborted) continue;
+            // An unknown ACK is safe to replay after restart with the original local receipt.
+            await call(`/v1/consumers/${consumerId}:ack`, scope, account.cleanupToken, stop.signal, {
+              key: `ack-${reference.sessionId}-${receipt.throughSeq}`,
+              payload: {
+                through_seq: receipt.throughSeq, cleared_bundle_ids: change.bundle_ids,
+                context_reset_receipt: { host_session_revision: receipt.hostSessionRevision,
+                  reset_at: receipt.resetAt, method: "session_terminated" },
+              },
+            });
+          }
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+      }
+    }
+    function tick() {
+      if (stop.signal.aborted || active) return;
+      active = sweep().catch(() => { if (!stop.signal.aborted) reportError?.(); }).finally(() => { active = undefined; });
+    }
+    const timer = setInterval(tick, 250);
+    timer.unref();
+    tick();
+    return {
+      async stop() {
+        clearInterval(timer);
+        stop.abort();
+        await active;
+      },
+    };
+  }
+
   return {
+    startCleanup,
     authorize(principal, session, metadata, key) {
       const trusted = account(principal, session);
       const request = descriptor.safeParse(metadata.diandiHistory);
@@ -106,19 +174,31 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
         .digest();
       if (!timingSafeEqual(expected, Buffer.from(signature, "hex"))) throw denied();
       return {
-        publicMetadata: { ...metadata, diandiHistory: true },
+        publicMetadata: { diandiFeedbackKey: key, diandiHistory: true },
         assertDestination(target) {
           const url = URL.parse(target instanceof Request ? target.url : String(target));
           if (!url || !["127.0.0.1", "[::1]"].includes(url.hostname) || !["http:", "https:"].includes(url.protocol)
             || url.username || url.password) throw denied();
         },
+        ...(trusted.cleanupToken ? { async register(signal: AbortSignal) {
+          const result = consumer.safeParse(await call("/v1/consumers:register", principal, trusted.token, signal, {
+            key: `register-${session.id}`,
+            payload: { consumer_id: session.id, agent_id: session.agentId, session_id: session.id,
+              capability_profile: "local_hydration_lifecycle", lease_seconds: 120, protocol_versions: { memory_api: ["v1"] },
+              capabilities: ["before_turn", "before_model_step", "before_response", "clear_context", "invalidate_cache", "change_ack", "persist_tool_receipts"] },
+          }));
+          if (!result.success || result.data.consumer_id !== session.id) throw unavailable();
+        } } : {}),
         async prepare(turnId, signal) {
-          const result = bundle.safeParse(await post("/v1/context:prepare", principal, trusted.token, {
-            turn_ref: { session_id: session.id, turn_id: turnId },
-            purpose: "respond_to_record", about_entity_id: entityId,
-            current_input: { source_id: sourceId, source_group_id: sourceGroupId },
-            domains: ["hydration"], time_basis: "recorded_at", token_budget: 1_200, max_items: 8, deadline_ms: 1_800,
-          }, signal, `turn-context-${turnId}`));
+          const result = bundle.safeParse(await call("/v1/context:prepare", principal, trusted.token, signal, {
+            key: `turn-context-${turnId}`, payload: {
+              turn_ref: { session_id: session.id, turn_id: turnId },
+              ...(trusted.cleanupToken ? { consumer_id: session.id } : {}),
+              purpose: "respond_to_record", about_entity_id: entityId,
+              current_input: { source_id: sourceId, source_group_id: sourceGroupId },
+              domains: ["hydration"], time_basis: "recorded_at", token_budget: 1_200, max_items: 8, deadline_ms: 1_800,
+            },
+          }));
           if (!result.success) throw unavailable();
           const { bundle_id, bundle_hash, canonical_injection, expires_at } = result.data;
           if (Buffer.byteLength(canonical_injection, "utf8") > 32_768
@@ -134,8 +214,11 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
     async validate(principal, session, bundleId, signal) {
       const trusted = account(principal, session);
       if (!trusted) return false;
-      const result = validation.safeParse(await post("/v1/bundles:validate", principal, trusted.token,
-        { bundle_ids: [bundleId], deadline_ms: 800 }, signal));
+      const lifecycle = isEvidenceLifecycleSession(session);
+      if (lifecycle && !trusted.cleanupToken) return false;
+      const result = validation.safeParse(await call("/v1/bundles:validate", principal, trusted.token, signal, {
+        payload: { bundle_ids: [bundleId], deadline_ms: 800, ...(lifecycle ? { consumer_id: session.id } : {}) },
+      }));
       return result.success && result.data.results[0].bundle_id === bundleId && result.data.results[0].status === "valid";
     },
   };

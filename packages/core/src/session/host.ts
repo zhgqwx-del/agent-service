@@ -57,7 +57,7 @@ import type {
 } from "@agent-service/store";
 import { resolveSseLimits, type SseResourceLimits } from "./observation.js";
 import { acquireSessionAuthority, createSessionAuthorityGuard, type SessionAuthorityGuard } from "./authority.js";
-import { evidenceBundleId, evidenceBundleKey, evidenceTurnId, evidenceTurnKey,
+import { evidenceBundleId, evidenceBundleKey, evidenceCleanupKey, evidenceLifecycleKey, evidenceTurnId, evidenceTurnKey, isEvidenceLifecycleSession,
   type TurnEvidenceAuthority, type TurnEvidenceGate } from "./turn-evidence.js";
 import {
   BlobStateError,
@@ -547,7 +547,9 @@ export class SessionHost {
   // ---------------- sessions ----------------
 
   async createSession(principal: Principal, req: CreateSessionRequest): Promise<Session> {
-    if (Object.hasOwn(req.metadata ?? {}, evidenceTurnKey)) throw new ApiError("invalid_request", "Reserved session metadata.");
+    if ([evidenceTurnKey, evidenceLifecycleKey, evidenceCleanupKey].some(key => Object.hasOwn(req.metadata ?? {}, key))) {
+      throw new ApiError("invalid_request", "Reserved session metadata.");
+    }
     const agent = await this.deps.store.getAgent(principal.tenantId, req.agentId, req.agentVersion);
     if (!agent) throw new ApiError("not_found", "agent not found");
     const targetUserId = req.userId ?? principal.userId;
@@ -1300,6 +1302,10 @@ export class SessionHost {
   private async canReadTurnEvidence(principal: Principal, session: Session, turn: Turn, signal?: AbortSignal): Promise<boolean> {
     const bundleId = evidenceBundleId(turn);
     try {
+      if (isEvidenceLifecycleSession(session)) {
+        const current = await this.deps.store.getSession(principal.tenantId, session.id);
+        if (!current || current.userId !== principal.userId || Object.hasOwn(current.metadata, evidenceCleanupKey)) return false;
+      }
       return bundleId !== undefined && (await this.deps.turnEvidence?.validate(principal, session, bundleId, signal)) === true;
     } catch {
       return false;
@@ -1321,6 +1327,31 @@ export class SessionHost {
     if (!turn || !await this.canReadTurnEvidence(principal, session, turn, signal)) {
       throw new ApiError("draining", "Protected evidence is unavailable.");
     }
+  }
+
+  /** A cleanup ACK must wait until the local engine has released its active context. */
+  async settleProtectedEvidenceCleanup(principal: Principal, sessionId: string, turnId: string, signal: AbortSignal): Promise<boolean> {
+    const state = this.active.get(sessionId);
+    if (state) {
+      if (state.session.tenantId !== principal.tenantId || state.session.userId !== principal.userId
+        || state.turn.id !== turnId || !state.evidenceAuthority?.register) return false;
+      const wasReserved = state.phase === "reserved";
+      state.closingRequested = true;
+      state.stopReason = "error";
+      state.phase = "finishing";
+      state.abort.abort();
+      if (wasReserved) void this.finishTurn(state, { steps: 0, aborted: true }).catch(() => {});
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(1_000)]);
+      if (deadline.aborted) return false;
+      let onAbort!: () => void;
+      const expired = new Promise<false>(resolve => {
+        onAbort = () => resolve(false);
+        deadline.addEventListener("abort", onAbort, { once: true });
+      });
+      try { if (!await Promise.race([state.done.then(() => true), expired])) return false; }
+      finally { deadline.removeEventListener("abort", onAbort); }
+    }
+    return !signal.aborted && !await this.deps.store.sessionAuthority.getOwner(sessionId);
   }
 
   /** Stage an image under the same session fence later used to bind it into a user-message item. */
@@ -2296,7 +2327,7 @@ export class SessionHost {
   }
 
   private async beginTurnOwned(principal: Principal, sessionId: string, req: StartTurnRequest, opts: TurnAdmissionOptions): Promise<BegunTurn> {
-    if (Object.hasOwn(req.metadata ?? {}, evidenceTurnKey) || Object.hasOwn(req.metadata ?? {}, evidenceBundleKey)) {
+    if ([evidenceTurnKey, evidenceBundleKey, evidenceLifecycleKey, evidenceCleanupKey].some(key => Object.hasOwn(req.metadata ?? {}, key))) {
       throw new ApiError("invalid_request", "Reserved turn metadata.");
     }
     await this.assertOrdinaryControl(principal, sessionId);
@@ -2571,6 +2602,10 @@ export class SessionHost {
         || (await leaseGuard.wait(this.deps.store.listTurns(sessionId, { limit: 1 }))).data.length) {
         throw new ApiError("invalid_request", "Protected evidence requires an unused session with a tool-free agent.");
       }
+      if (evidenceAuthority.register && (session.title || Object.keys(session.metadata).length
+        || input.some(part => part.type !== "text"))) {
+        throw new ApiError("invalid_request", "Protected lifecycle requires a new text-only session.");
+      }
     }
 
     // ---- resolve model, tools, context ----
@@ -2797,6 +2832,7 @@ export class SessionHost {
     try {
       runtimeLease?.assertOpen();
       leaseGuard.assertOwned();
+      if (evidenceAuthority?.register) await leaseGuard.wait(evidenceAuthority.register(state.abort.signal));
       const firstBatch = {
         turn,
         items: [...(catalogNotice ? [catalogNotice] : []), userItem],
@@ -2823,7 +2859,8 @@ export class SessionHost {
           status: { type: "active", turnId: turn.id, activeFlags: [] },
           ...(hasExtensions ? { contextEpoch } : {}),
           ...(hasMcp ? { autoApprovedTools } : {}),
-          ...(evidenceAuthority ? { metadata: { ...session.metadata, [evidenceTurnKey]: turnId } } : {}),
+          ...(evidenceAuthority ? { metadata: { ...session.metadata, [evidenceTurnKey]: turnId,
+            ...(evidenceAuthority.register ? { [evidenceLifecycleKey]: true } : {}) } } : {}),
         },
       } satisfies Omit<CommitBatch, "sessionId" | "fence">;
       if (delegated) await this.reserveDelegatedTurn(state, delegated, firstBatch);
@@ -4577,7 +4614,12 @@ export class SessionHost {
           ? await this.deps.persistedProviderFailureCapture.commit(completeBatch, providerFailureSource)
           : await this.deps.store.commit(completeBatch);
         state.session.lastSeq = r.lastSeq;
-        await this.publishAll(state.session.id, r.events);
+        // D3 sessions never place source or answer bodies in Redis hot replay. The start
+        // milestone still closes an observer that attached before the session was protected.
+        const hints = state.evidenceAuthority?.register ? r.events.filter(event =>
+          event.type === "turn/started" || event.type === "turn/completed"
+          || event.type === "session/status/changed" || event.type === "usage/updated") : r.events;
+        await this.publishAll(state.session.id, hints);
         return r;
       } catch (err) {
         // These are a normal control-flow result of the atomic turn-start receipt check, not a

@@ -6,6 +6,10 @@ import { advanceSessionAuthorityBinding, captureSessionAuthorityBindingCommand,
 } from "./session-authority-binding.js";
 import { MysqlSessionAuthority, installSessionAuthorityPoolGuard, ownSessionAuthorityMysqlTransport, rollbackSessionAuthorityTransaction, releaseSessionAuthorityConnection } from "./session-authority.js";
 import { captureSessionWriteAdmission, captureSessionLeaseProof, transferSessionWriteAdmission, SessionAuthorityError, type SessionLeaseProof } from "../session-authority.js";
+import {
+  fenceClearedProtectedEvidence, protectedEvidenceCleanupPlan, protectedEvidenceLifecycleTurn, redactProtectedEvidenceTurn,
+  type ProtectedEvidenceCleanupInput, type ProtectedEvidenceSessionScope, type ProtectedEvidenceSessionRef,
+} from "../protected-evidence-cleanup.js";
 import { SESSION_AUTHORITY_MIGRATION, loadActiveSessionAuthorityBinding, assertSessionAuthorityRuntimeConnection,
   assertMysqlSessionAuthorityFingerprint, sessionAuthorityFingerprintStatement } from "./session-authority-schema.js";
 import { readdir, readFile } from "node:fs/promises";
@@ -46,6 +50,7 @@ import {
   SessionStatus as SessionStatusSchema,
   Turn as TurnSchema,
   isCanonicalId,
+  protectedEvidenceLifecycleMetadataKey,
   protectedEvidenceTurnMetadataKey,
   telemetryCaptureLogsSourceRefSha256,
 } from "@agent-service/protocol";
@@ -39467,6 +39472,62 @@ export class MysqlSessionStore implements
     });
   }
 
+  async listProtectedEvidenceSessions(scope: ProtectedEvidenceSessionScope, opts: { cursor?: string; limit: number }): Promise<Page<ProtectedEvidenceSessionRef>> {
+    const [rows] = await this.pool.query<Row[]>(
+      `SELECT session_id, metadata FROM sessions
+        WHERE tenant_id=? AND user_id=? AND agent_id=? AND agent_version=?
+          AND BINARY tenant_id=BINARY ? AND BINARY user_id=BINARY ? AND BINARY agent_id=BINARY ?
+          AND JSON_EXTRACT(metadata, ?) = CAST('true' AS JSON)
+          AND (? IS NULL OR session_id < ?) ORDER BY session_id DESC LIMIT ?`,
+      [scope.tenantId, scope.userId, scope.agentId, scope.agentVersion, scope.tenantId, scope.userId, scope.agentId,
+        `$.${protectedEvidenceLifecycleMetadataKey}`, opts.cursor ?? null, opts.cursor ?? null, opts.limit + 1]);
+    const data = rows.slice(0, opts.limit).map(row => {
+      const turnId = protectedEvidenceLifecycleTurn(parse<Session["metadata"]>(row.metadata));
+      if (!turnId) throw new Error("protected evidence session binding is missing");
+      return { sessionId: String(row.session_id), turnId };
+    });
+    return { data, nextCursor: rows.length > opts.limit ? (data.at(-1)?.sessionId ?? null) : null };
+  }
+
+  async clearProtectedEvidence(input: ProtectedEvidenceCleanupInput) {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query<Row[]>("SELECT tenant_id,user_id,metadata FROM sessions WHERE session_id=? AND BINARY session_id=BINARY ? FOR UPDATE",
+        [input.sessionId, input.sessionId]);
+      const row = rows[0];
+      if (!row || row.tenant_id !== input.tenantId || row.user_id !== input.userId) {
+        await conn.rollback();
+        return null;
+      }
+      const current = parse<Session["metadata"]>(row.metadata);
+      if (protectedEvidenceLifecycleTurn(current) !== input.turnId) {
+        await conn.rollback();
+        return null;
+      }
+      const { receipt, metadata } = protectedEvidenceCleanupPlan(current, input.throughSeq, await this.databaseNow(conn));
+      if (metadata) {
+        const [turns] = await conn.query<Row[]>("SELECT body FROM turns WHERE session_id=? AND turn_id=? FOR UPDATE",
+          [input.sessionId, input.turnId]);
+        if (!turns[0]) throw new Error("protected evidence turn is missing");
+        const cleared = redactProtectedEvidenceTurn(parse<Turn>(turns[0].body), receipt);
+        await conn.query("DELETE FROM items WHERE session_id=? AND turn_id=? AND user_id=?", [input.sessionId, input.turnId, input.userId]);
+        await conn.query(
+          "DELETE FROM events WHERE session_id=? AND user_id=? AND type IN ('item/started','item/completed','turn/started','turn/completed')",
+          [input.sessionId, input.userId]);
+        await conn.query("UPDATE turns SET status=?,stop_reason=?,completed_at_ms=?,body=? WHERE session_id=? AND turn_id=?",
+          [cleared.status, cleared.stopReason, cleared.completedAtMs, json(cleared), input.sessionId, input.turnId]);
+        await conn.query("UPDATE sessions SET metadata=?,status=?,title=NULL,updated_at_ms=? WHERE session_id=?",
+          [json(metadata), json({ type: "idle" }), Date.parse(receipt.resetAt), input.sessionId]);
+      }
+      await conn.commit();
+      return receipt;
+    } catch (error) {
+      await conn.rollback().catch(() => {});
+      throw error;
+    } finally { conn.release(); }
+  }
+
   // ---------- tenant telemetry lifecycle activation and artifact inventory ----------
   private requireTenantTelemetryRefKey(): Buffer {
     if (!this.tenantTelemetrySchemaInstalled) {
@@ -46225,7 +46286,7 @@ export class MysqlSessionStore implements
     assertCommitResourceOwnership(batch);
     assertBlobBindingsMatch(batch.items, batch.blobBindings);
       const [rows] = await conn.query<Row[]>(
-        `SELECT tenant_id, user_id, status, last_seq, fence_token, usage_json, archived_at_ms,
+        `SELECT tenant_id, user_id, status, last_seq, fence_token, usage_json, archived_at_ms, metadata,
                 deleted_at_ms, purge_after_ms, deletion_generation
            FROM sessions WHERE session_id=? FOR UPDATE`,
         [batch.sessionId],
@@ -46235,6 +46296,7 @@ export class MysqlSessionStore implements
       const tenantId = head.tenant_id as string;
       const userId = head.user_id as string;
       await this.lockActiveSubjectGate(conn, tenantId, userId, Date.now(), batch.sessionId);
+      batch = fenceClearedProtectedEvidence(parse<Session["metadata"]>(head.metadata), batch);
       const expectedOwner = batch.lifecycle ?? batch.fenceClaim;
       if (expectedOwner && (expectedOwner.tenantId !== tenantId || expectedOwner.userId !== userId)) {
         throw new SessionGoneError(batch.sessionId);

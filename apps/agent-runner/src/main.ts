@@ -383,6 +383,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   let tenantTelemetryWriterRuntime: TenantTelemetryWriterRuntime | undefined;
   let providerTenantTelemetry: TenantTelemetryApplicationDualWrite | undefined;
   let tenantTelemetryRetryTimer: ReturnType<typeof setInterval> | undefined;
+  let diandiHistoryCleanup: ReturnType<NonNullable<typeof diandiHistory>["startCleanup"]>;
   let ordinarySessionDeleteGraceRecovery: OrdinarySessionDeleteGraceRecovery | undefined;
   let ordinarySessionUsageRetentionWorker: OrdinarySessionUsageRetentionWorker | undefined;
   let skills: StaticSkillSource | undefined;
@@ -1453,6 +1454,9 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   const httpOwner = new ProcessHttpOwner(request => app.fetch(request));
   const server = serve({ fetch: httpOwner.fetch, port: cfg.RUNNER_PORT, hostname: cfg.RUNNER_HOST });
   tenantRuntimeRevocationWorker?.start();
+  diandiHistoryCleanup = diandiHistory?.startCleanup(store,
+    (principal, sessionId, turnId, signal) => host.settleProtectedEvidenceCleanup(principal, sessionId, turnId, signal),
+    () => runnerRuntimeLogger.warn("protected evidence cleanup will retry"));
 
   let shutdownPromise: Promise<void> | undefined;
   let signalObserved = false;
@@ -1480,6 +1484,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
           () => tenantPurgePlanWorker?.stop(), () => tenantPurgeExecutionWorker?.stop(),
           () => tenantDatabasePurgeWorker?.stop(), () => ordinarySessionDeleteGraceRecovery?.stop(),
           () => ordinarySessionUsageRetentionWorker?.stop(), () => tenantRedisPurgeWorker?.stop(),
+          () => diandiHistoryCleanup?.stop(),
         ]);
         // The public bounded drain retains its existing 30s grace + 10s abort observation contract.
         await failures.stage([() => host.drain(30_000)]);
@@ -1608,7 +1613,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   };
   } catch (error) {
     if (providerPool) hooksInitializationFailed = true;
-    await Promise.allSettled([hooks?.close(), providerQuota?.close(), providerPool?.close(), lifecycleHooks?.close(), closeMcpRegistry(), closeTenantHooks()]);
+    await Promise.allSettled([hooks?.close(), providerQuota?.close(), providerPool?.close(), lifecycleHooks?.close(), closeMcpRegistry(), closeTenantHooks(), diandiHistoryCleanup?.stop()]);
     // A new protected hook-key/config failure can happen after store/lease/bus creation,
     // before any listener or later runtime worker exists. Do not leave these owned pools open
     // when an embedding caller catches startup failure instead of exiting the OS process.
