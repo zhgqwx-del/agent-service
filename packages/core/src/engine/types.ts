@@ -26,6 +26,7 @@ export type TranscriptMessage =
 
 /** Server-owned request classification, never inferred from provider text or zero-token usage. */
 export type ProviderAdmissionFailure = "quota_exceeded" | "draining" | "subject_deleting";
+export type ProviderDispatchGuard = (target: Parameters<typeof fetch>[0]) => Promise<void>;
 export interface ProviderModelRequest {
   readonly fetch: typeof fetch;
   /** Key and fetch belong to this one request, after the host has selected its final model. */
@@ -62,8 +63,8 @@ export interface ResolvedModel {
   apiKey: () => Promise<string | undefined>;
   headers?: Record<string, string>;
   fetch?: typeof fetch;
-  /** A new isolated lifetime for EACH real model stream or compaction request. */
-  createRequest?: (beforeDispatch?: () => Promise<void>) => ProviderModelRequest;
+  /** A new isolated lifetime for each request, with optional budget and final delegate guards. */
+  createRequest?: (beforeDispatch?: () => Promise<void>, beforeVendorDispatch?: ProviderDispatchGuard) => ProviderModelRequest;
   reasoning?: "off" | "low" | "medium" | "high";
 }
 

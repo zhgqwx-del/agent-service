@@ -124,6 +124,7 @@ import { createLocalFakeCredentialTargetReferenceCapture } from
 import { reconcileBlobStorageControlForRuntime } from "./blob-storage-control.js";
 import { assertBlobStorageMigrationRuntimeReady } from "./blob-storage-migration-gate.js";
 import { loadConfig } from "./config.js";
+import { createDiandiHistoryAdapter } from "./diandi-history.js";
 import { isDirectCliEntrypoint } from "./cli-entrypoint.js";
 import { RouterErasureSessionExecutor } from "./erasure-executor.js";
 import { RouterPurgePolicyEvaluationGate } from "./purge-policy-evaluation-gate.js";
@@ -273,6 +274,11 @@ export async function writeAdminBootstrapOutputFile(
 
 export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   const cfg = loadConfig(env);
+  const diandiHistory = createDiandiHistoryAdapter(cfg.RUNNER_DIANDI_HISTORY_JSON,
+    { host: cfg.RUNNER_HOST, production: cfg.NODE_ENV === "production" });
+  if (diandiHistory && (cfg.DATA_EXPORT_REQUESTS_ENABLED || cfg.DATA_EXPORT_WORKER_ENABLED)) {
+    throw new Error("Protected history preview requires user-data export requests and worker to be disabled");
+  }
   // Read protected platform credentials before opening any runtime resource. This snapshot remains
   // runner-private; only its closed, non-secret inventory participates in fleet policy identity.
   const platformKeyPools = cfg.providerGateway.keyPoolFile ? await readProviderKeyPools(cfg.providerGateway.keyPoolFile) : undefined;
@@ -1032,7 +1038,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   }
   const host = new SessionHost({
     store, erasureStore: store, lease, bus, providers, tools, mcp, registeredMcp: mcpRegistry, skills, hooks, tenantWebhooks: tenantHooks, blobs, tenantRuntime,
-    lifecycleHooks, authorizeRuntimeExtensions,
+    lifecycleHooks, authorizeRuntimeExtensions, turnEvidence: diandiHistory,
     subagents: cfg.subagents,
     logger: runnerRuntimeLogger,
     onOwnershipLost: () => emitRunnerTelemetryEvent("runner.runtime.ownership_lost"),
@@ -1342,7 +1348,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   let ready = true;
   const sseAdmission = new SseAdmission(cfg.sseLimits);
   const app = createApp({
-    store, host, providers, tools, mcpEnabled: mcp?.enabled === true, skillsEnabled: cfg.skills.enabled,
+    store, host, providers, tools, diandiHistory, mcpEnabled: mcp?.enabled === true, skillsEnabled: cfg.skills.enabled,
     mcpRegistryEnabled: cfg.mcpRegistry.enabled, mcpRegistry,
     tenantHooksEnabled: cfg.tenantHooks.enabled, tenantHooks,
     runtimeExtensionsIdentity,

@@ -39,6 +39,7 @@ import {
 import {
   assertPublicHost,
   type ProviderAdmissionFailure,
+  type ProviderDispatchGuard,
   type ProviderModelRequest,
   type ProviderResolver,
   type ResolvedModel,
@@ -622,7 +623,7 @@ export class ProviderService implements ProviderResolver, TenantRuntimeParticipa
       const plan: FallbackPlan | undefined = inherited ?? (targets.length ? Object.freeze({ principal, generation, source: snapshot, sourceRef: canonicalRef,
         targets, nextIndex: 0, grants: Object.freeze([]) }) : undefined);
       const sourceGuard = inherited ? () => this.assertFallbackSource(inherited) : undefined;
-      const createRequest = (beforeDispatch?: () => Promise<void>): ProviderModelRequest => {
+      const createRequest = (beforeDispatch?: () => Promise<void>, beforeVendorDispatch?: ProviderDispatchGuard): ProviderModelRequest => {
         // The SDK may wrap the thrown error, so keep the fact in this one model request's private
         // lifetime. An old resolved handle and two concurrent streams never share this state.
         let dispatched = false;
@@ -641,7 +642,7 @@ export class ProviderService implements ProviderResolver, TenantRuntimeParticipa
         }, beforeDispatch ? async () => { record.beforeDispatchEntered = true; await beforeDispatch(); } : undefined, boundPool ? async () => {
           if (!selection) throw new ProviderPoolError("unavailable");
           return selection;
-        } : undefined, () => { if (dispatched) localFailure = true; }, sourceGuard);
+        } : undefined, () => { if (dispatched) localFailure = true; }, sourceGuard, beforeVendorDispatch);
         const request: ProviderModelRequest = Object.freeze({
           apiKey: async (signal?: AbortSignal) => {
             try {
@@ -815,7 +816,7 @@ export class ProviderService implements ProviderResolver, TenantRuntimeParticipa
 
   private generationGuardedFetch(principal: Principal, generation: number, snapshot: ProviderSnapshot,
     dispatched?: () => void, beforeDispatch?: () => Promise<void>, poolPin?: () => Promise<PoolPin>,
-    localFailure?: () => void, sourceGuard?: () => Promise<void>): typeof fetch {
+    localFailure?: () => void, sourceGuard?: () => Promise<void>, beforeVendorDispatch?: ProviderDispatchGuard): typeof fetch {
     const tenantId = principal.tenantId;
     const delegate = this.opts.fetch ?? globalThis.fetch;
     return (async (...args: Parameters<typeof fetch>) => {
@@ -979,8 +980,14 @@ export class ProviderService implements ProviderResolver, TenantRuntimeParticipa
           await this.currentQuotaRequest(principal, snapshot);
         }
         if (sourceGuard) await sourceGuard();
+        if (beforeVendorDispatch) {
+          lease?.assertOpen();
+          signal?.throwIfAborted();
+          await beforeVendorDispatch(args[0]);
+        }
         lease?.assertOpen(); signal?.throwIfAborted();
-        const init = { ...args[1], headers, ...(signal ? { signal } : {}) };
+        const init = { ...args[1], headers, ...(signal ? { signal } : {}),
+          ...(beforeVendorDispatch ? { redirect: "error" as const } : {}) };
         try {
           dispatchEntered = true; dispatched?.();
           finishMetric = this.beginGatewayAttempt(snapshot.scope);

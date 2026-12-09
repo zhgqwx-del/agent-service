@@ -4,6 +4,9 @@ import { BusyPolicy, ModelRef } from "./agent.js";
 import { InputPart } from "./item.js";
 import { SkillOverrides } from "./skill.js";
 
+/** Server-owned marker shared by turn admission and export capture. */
+export const protectedEvidenceTurnMetadataKey = "__protectedEvidenceTurn";
+
 export const SessionStatus = z.discriminatedUnion("type", [
   z.object({ type: z.literal("idle") }),
   z.object({

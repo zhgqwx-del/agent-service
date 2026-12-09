@@ -28,6 +28,7 @@ import {
   addUsage,
   emptyUsageAccumulator,
   isCanonicalId,
+  protectedEvidenceTurnMetadataKey,
   telemetryCaptureLogsSourceRefSha256,
 } from "@agent-service/protocol";
 import { createHash, randomUUID } from "node:crypto";
@@ -32624,6 +32625,9 @@ export class MemorySessionStore implements SessionStore, LifecycleOutboxStore, B
     const ownedSessionIds = new Set(ownedSessions.map(([, session]) => session.id));
     for (const [mapKey, session] of ownedSessions) {
       if (mapKey !== session.id) throw new UserDataExportIntegrityError("session identity is corrupt");
+      if (Object.hasOwn(session.metadata, protectedEvidenceTurnMetadataKey)) {
+        throw new UserDataExportIntegrityError("data export cannot capture protected evidence sessions");
+      }
     }
     for (const usage of this.usageLedger) {
       const sourceSession = this.sessions.get(usage.sessionId);

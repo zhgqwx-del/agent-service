@@ -46,6 +46,7 @@ import {
   SessionStatus as SessionStatusSchema,
   Turn as TurnSchema,
   isCanonicalId,
+  protectedEvidenceTurnMetadataKey,
   telemetryCaptureLogsSourceRefSha256,
 } from "@agent-service/protocol";
 import * as PersistedCapture from "../tenant-telemetry-persisted-provider-capture.js";
@@ -59759,6 +59760,9 @@ export class MysqlSessionStore implements
           || !Number.isSafeInteger(parsed.lastSeq)
           || parsed.lastSeq < 1
         ) throw new UserDataExportIntegrityError("data export session ownership is invalid");
+        if (Object.hasOwn(parsed.metadata, protectedEvidenceTurnMetadataKey)) {
+          throw new UserDataExportIntegrityError("data export cannot capture protected evidence sessions");
+        }
         return {
           row,
           value: parsed,
