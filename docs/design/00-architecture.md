@@ -55,13 +55,13 @@
 
 业务历史的权限、相关性和token预算应共同决定上下文。引入App记录时，需明确授权查询或注入方式、source ID/version、允许保存的副本、业务写入权限、更正/撤权/删除通知，以及旧工具结果/summary失效规则。当前metadata透传和同session compaction不会自动完成这些工作，固定memory注入也不是跨session记忆系统。
 
-普通反问可以结束当前turn，由下次补充开启新turn；权限审批、活动turn内工具回调、跨天挂起和外部回调恢复分别定合同。是否近期实施长期任务、业务检索/记忆由谁负责，以及ASR/OCR边界仍待确认；这不阻碍已有通用API与轻池能力的范围判断。
+普通反问可以结束当前turn，由下次补充开启新turn。权限审批、活动turn内工具回调、跨天挂起和外部回调恢复分别定合同。长期任务的目标方案见[设计13](13-persistent-agent-platform.md)，具体实施范围与业务接入仍待细化。业务检索、记忆与ASR/OCR的责任按各自接入协议评审。
 
 ### 1.4 业务编排与服务角色的区分
 
-跨任务语义协调是业务编排角色，不等同于`agent-router`的HTTP/owner路由；任务执行会话也不等同于`agent-runner`进程。对Super-agent类方案的比较后，本轮保留两个服务和Pi adapter，优先补Runtime创建核对、来源绑定/失效及SDK/App持久映射合同。业务方决定来源事实和权限，Runtime承接已保存副本的投影与压缩正确性，不能只靠App最终保存结果CAS。若真实需求要求外部事件长期续推，再评审持久inbox和受限语义协调；不因角色同名增加常驻模型、独立服务或全局共享上下文。
+当前已交付拓扑为 `agent-router` 和 `agent-runner` 两个角色，Runner 使用 Pi adapter。跨任务语义协调属于编排层，Router 处理 HTTP/owner 路由，Runner 承载一次有限执行。业务侧决定来源事实和权限，Runtime 负责已保存副本的投影与压缩正确性；模型调用前有效性检查和业务结果保存 CAS 分别验收。
 
-已有active steer、状态resume与SSE恢复不提供跨进程执行栈续跑；新的异步编排仍须经过Host的身份、authority、预算、取消和提交边界。职责选择、规划约束和需求触发条件见[任务、上下文与可选编排](10-task-context-and-orchestration.md)，研究来源与替代方案比较见[Super-agent分析](../research/08-superagent-prototype-analysis.md)。这些补充不是新能力或开发/部署授权。
+现有 API 的业务接入、上下文与客户端约束见[设计10](10-task-context-and-orchestration.md)。[设计13](13-persistent-agent-platform.md#architecture) 描述规划中的三角色目标，新增 `agent-manager` 持有平台目标、任务与调度，异步派发继续经过 Host 的身份、authority、预算、取消和提交边界。当前 active steer 接收活动 Turn 的补充，resume 读取状态，SSE 重连恢复观察；长期等待与后续 Run 按平台提案设计。研究来源见[Super-agent分析](../research/08-superagent-prototype-analysis.md)。
 
 来源绑定首包的候选范围与详细合同见[11 来源绑定与上下文失效（规划）](11-source-context-invalidation.md#scope)。它沿用上述服务职责；推荐仅面向新opt-in会话，普通会话保持当前合同，不据设计提案升级现有环境。
 
@@ -905,9 +905,9 @@ SSE连接 ≈ 流到达率 × 平均连接寿命
 
 ## 13. 决策与待确认
 
-已确定：TypeScript/Node与Pi adapter、两服务边界、内部session/turn资源、可信后端service key与租户级user模式、当前轻池不加载任意tenant代码、普通DELETE保留30天但内容purge关闭、BYOK远端撤销归客户。明确合同以对应专题为准。
+现行设计采用 TypeScript/Node 与 Pi adapter、双角色、内部 session/turn 资源、可信后端 service key 与租户级 user 模式。当前轻池不加载任意 tenant 代码，普通 DELETE 保留 30 天但内容 purge 关闭，BYOK 远端撤销归客户。持久化平台的目标拓扑和首版设计决策见[设计13](13-persistent-agent-platform.md#open-decisions)。
 
-待实际业务/环境确认：App主题映射与CAS、ASR/OCR/业务检索责任、上下文副本更正删除、长期任务需求、准确AI采用率/负载/SLO/预算/RPO/RTO、云IAM/KMS/TLS和故障域。资源尚无时不猜参数，不由CI或本地替身填成生产承诺。
+待实际业务和环境确认的事项包括 App 主题映射与 CAS、ASR/OCR/业务检索责任、上下文副本更正与删除、持久化平台首包的执行协议和实际业务接入，以及 AI 采用率、负载、SLO、预算、RPO/RTO、云 IAM/KMS/TLS 和故障域。容量和生产承诺以目标环境验收为准。
 
 ## 14. 历史设计与取代关系
 

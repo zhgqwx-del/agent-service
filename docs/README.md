@@ -29,7 +29,7 @@
 
 希望亲自调用时，再读[HTTP使用](operations/http-experience.md)或[SDK](../packages/sdk/README.md)；需要界面体验时读[本地H5](operations/chat-h5.md)。首次准备环境按[运维索引](operations/README.md)进入初始化流程。已有本机环境的恢复遵循其实际交接，勿把“新环境初始化”用于已有数据。
 
-设计10/11回答业务任务与来源失效的后续方案，适合了解总体架构后阅读；research/review/history用于追溯取舍和时间点证据。迁移编号、历史报告和完整生命周期细节可在进入对应工作时再读。
+了解现有 API 的业务接入和上下文，读[设计10](design/10-task-context-and-orchestration.md)。评审来源失效和用量结算，读[设计11](design/11-source-context-invalidation.md)；评审 Runner 本地资源准入，读[设计12](design/12-light-pool-resource-admission.md)。了解 `agent-manager` 和多租户持久化智能体平台的规划，直接读[设计13](design/13-persistent-agent-platform.md)。research/review/history 用于追溯取舍和时间点证据。
 
 <a id="meeting-introduction"></a>
 
@@ -68,6 +68,7 @@
 | 理解系统与扩展 | [设计索引](design/README.md) → 架构/数据生命周期 → MCP、skills、hooks、subagents 专题 |
 | 评审来源上下文专项（规划） | [00 概览](design/00-architecture.md) → [10 取舍](design/10-task-context-and-orchestration.md) → [11 详细合同（规划）](design/11-source-context-invalidation.md) → [PROGRESS 当前TODO](PROGRESS.md#runtime-source-context-plan)；[研究08](research/08-superagent-prototype-analysis.md)选读 |
 | 评审轻池资源准入（规划未实现） | [00 §9 总入口](design/00-architecture.md#light-pool-resource-admission) → [12 详细合同](design/12-light-pool-resource-admission.md) → [PROGRESS TODO](PROGRESS.md#light-pool-resource-admission-plan)；核对runner本地资源准入、tenant份额隔离与工具预算，不据此推定生产容量或强公平保证 |
+| 评审 `agent-manager` 与持久化智能体平台（规划） | [13 平台方案](design/13-persistent-agent-platform.md) → [新旧架构与模块分工](design/13-persistent-agent-platform.md#architecture) → [首版设计决策](design/13-persistent-agent-platform.md#open-decisions) → [交付切片与验收](design/13-persistent-agent-platform.md#acceptance) |
 | 初始化与部署 | [运维索引](operations/README.md) → schema bootstrap → 本地运行或单 Linux 部署 → 监控/恢复 |
 | 贡献代码 | [AGENTS](../AGENTS.md) → [开发与 CI](operations/development-and-ci-guide.md) → 相关专题与源码 |
 | 起草和验收变更 | [STDD/SDD 协作入口](stdd/project.md) → [现行规格索引](../specs/README.md) → 对应变更 |
