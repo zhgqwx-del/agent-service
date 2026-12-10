@@ -37,11 +37,13 @@ function fixtureBases() {
 }
 function at(base: URL, database: string) { const value = new URL(base); value.pathname = `/${database}`; return value.toString(); }
 async function ownedKeys(redis: Redis, prefix: string) {
+  const productLoad = process.env.AGENT_SERVICE_DIANDI_021 === "1";
+  const limits = productLoad ? { rounds: 400, keys: 20_000 } : { rounds: 100, keys: 2_000 };
   const found = new Set<string>(); let cursor = "0", rounds = 0;
   do {
     const page = await redis.scan(cursor, "MATCH", `${prefix}:*`, "COUNT", 100); cursor = page[0];
     for (const key of page[1]) { if (!key.startsWith(`${prefix}:`)) throw new Error("Record reference Redis ownership changed"); found.add(key); }
-    if (++rounds > 100 || found.size > 2_000) throw new Error("Record reference Redis namespace exceeded its fixture bound");
+    if (++rounds > limits.rounds || found.size > limits.keys) throw new Error("Record reference Redis namespace exceeded its fixture bound");
   } while (cursor !== "0");
   return [...found];
 }
@@ -92,8 +94,9 @@ const diandi012 = process.env.AGENT_SERVICE_DIANDI_012 === "1";
 const diandi013 = process.env.AGENT_SERVICE_DIANDI_013 === "1";
 const diandi015 = process.env.AGENT_SERVICE_DIANDI_015 === "1";
 const diandi019 = process.env.AGENT_SERVICE_DIANDI_019 === "1";
+const diandi021 = process.env.AGENT_SERVICE_DIANDI_021 === "1";
 const nativeChatEnabled = diandi011 || diandi012 || diandi013 || diandi015;
-const lifecycle = diandi019 || diandi004 || diandi005 || diandi007 || diandi008 || diandi009 || diandi010;
+const lifecycle = diandi019 || diandi021 || diandi004 || diandi005 || diandi007 || diandi008 || diandi009 || diandi010;
 const suite = process.env.AGENT_SERVICE_INTEGRATION ? describe : describe.skip;
 function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
   it(name, async context => {
@@ -282,7 +285,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
               [sessionId, turnId]);
             return JSON.stringify(rows).includes(marker);
           },
-          async inspectCleanup(sessionId) {
+          async inspectCleanup(sessionId: string, forbiddenStrings: readonly string[] = []) {
             const [sessions] = await admin!.query<RowDataPacket[]>(`SELECT user_id,metadata FROM \`${database}\`.sessions
               WHERE session_id=? AND tenant_id=?`, [sessionId, owner.tenantId]);
             const row = sessions[0];
@@ -311,6 +314,9 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
             expect(hotEvents).not.toContain("diandi004-b-before-revoke");
             expect(hotEvents).not.toContain("diandi008-a-before-erase-amount");
             if (diandi010) expect(hotEvents).not.toContain(weightReviewReply);
+            for (const body of [JSON.stringify(sessions), JSON.stringify(turns), eventBodies, hotEvents]) {
+              for (const forbidden of forbiddenStrings) expect(body).not.toContain(forbidden);
+            }
             return { ownerId: String(row?.user_id), turnId, throughSeq: Number(durable.throughSeq),
               hostSessionRevision: Number(durable.hostSessionRevision) };
           },
@@ -321,6 +327,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
           answerEvaluation: diandi008 || diandi009,
           answerAbstention: diandi009,
           weightReview: diandi010,
+          productLoad: diandi021,
           recovery: backup && {
             ...backup,
             async assertOldBodyPresent(sessionId, turnId) {
@@ -430,8 +437,13 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
 
 // The synthetic App runs through the same real router and runner listeners as DIANDI.
 suite("record assistant reference through real router/Pi/MySQL/Redis", () => {
+  if (diandi021) {
+    recordRuntimeTest("DIANDI-021 measures complete product entry points through real H5, RecordService, Agent and Memory", undefined, 780_000);
+    return;
+  }
   if (diandi019) {
-    recordRuntimeTest("DIANDI-019 propagates concurrent erase, revoke and correction through real Agent and Memory", undefined, 315_000);
+    const timeout = process.env.DIANDI021_MIXED === "1" ? 480_000 : 315_000;
+    recordRuntimeTest("DIANDI-019 propagates concurrent erase, revoke and correction through real Agent and Memory", undefined, timeout);
     return;
   }
   if (diandi015) {

@@ -6,6 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { newId } from "@agent-service/core";
 import { expect } from "vitest";
 import type { LifecycleHost } from "./diandi-004.js";
+import { startIndependentMemoryLoad } from "./diandi-mixed-load.js";
+import { assertMemoryWorkerRoles, memoryWorkerEnvironment, type MemoryWorkerRoles } from "./diandi-worker-profile.js";
 import type { RecordRuntimeFixture } from "./record-feedback-vertical.js";
 
 const kinds = ["erase", "revoke", "correct"] as const;
@@ -18,10 +20,13 @@ const bodyRequest = (value: object) => JSON.stringify(value);
 
 type Response = { status: number; body: Record<string, any> };
 type Gate = { arrived: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> };
-type Observation = { change?: { type: string; bundles: string[] }; bundleId?: string; denied?: number; ack?: number };
+type Observation = { marker: string; change?: { type: string; bundles: string[] }; bundleId?: string; denied?: number; ack?: number };
 type Account = ReturnType<typeof account>;
 type Candidate = { account: Account; sessionId: string; turnId: string; marker: string };
-export type PropagationHost = LifecycleHost & { inspectPriorInput(candidate: Candidate): Promise<boolean> };
+export type PropagationHost = LifecycleHost & {
+  inspectCleanup(sessionId: string, forbiddenStrings?: readonly string[]): ReturnType<LifecycleHost["inspectCleanup"]>;
+  inspectPriorInput(candidate: Candidate): Promise<boolean>;
+};
 
 function account(ownerId: string) {
   return { ownerId, entityId: ownerId + "-entity", stream: ownerId + "-stream", grantId: ownerId + "-read",
@@ -51,12 +56,17 @@ export async function createPropagationFixture(tenantId: string, host: Propagati
   const cohorts = new Map(kinds.map(kind => [kind, Array.from({ length: count + 1 }, (_, number) =>
     account("d19-" + kind + "-" + (number + 1)))]));
   const positive = account("d19-positive");
-  const accounts = [positive, ...[...cohorts.values()].flat()];
+  const mixed = process.env.DIANDI021_MIXED === "1";
+  const backgroundReaders = mixed ? Array.from({ length: 10 }, (_, i) => account(`d21-background-read-${i}`)) : [];
+  const backgroundWriters = mixed ? Array.from({ length: 10 }, (_, i) => account(`d21-background-write-${i}`)) : [];
+  const accounts = [positive, ...[...cohorts.values()].flat(), ...backgroundReaders, ...backgroundWriters];
   const accountByOwner = new Map(accounts.map(value => [value.ownerId, value]));
   const observations = new Map<string, Observation>();
   const gates = new Map<string, Gate>();
   let memoryOrigin: string | undefined, generationId: string | undefined;
   let relayFault: unknown;
+  let mixedLoad: ReturnType<typeof startIndependentMemoryLoad> | undefined;
+  let controlWaveActive = false;
 
   const relay = createServer(async (request, response) => {
     const path = request.url ?? "";
@@ -78,7 +88,8 @@ export async function createPropagationFixture(tenantId: string, host: Propagati
       const sessionId = ack?.[1] ?? url.searchParams.get("consumer_id") ?? payload?.consumer_id;
       const seen = observations.get(sessionId);
       if (ack) {
-        const before = await host.inspectCleanup(ack[1]!);
+        expect(seen?.marker).toBeTypeOf("string");
+        const before = await host.inspectCleanup(ack[1]!, [seen!.marker, vendorOutput]);
         const owner = before && accountByOwner.get(before.ownerId);
         expect(before).toBeDefined();
         expect(request.headers.authorization).toBe("Bearer " + owner?.cleanupToken);
@@ -147,8 +158,12 @@ export async function createPropagationFixture(tenantId: string, host: Propagati
     async verify(scope: RecordRuntimeFixture) {
       const databaseUrl = process.env.MEMORY_TEST_DATABASE_URL;
       if (!databaseUrl) throw new Error("An isolated PostgreSQL fixture is required");
+      const workerEnvironment = memoryWorkerEnvironment();
       const child = fork(new URL("../../../../../mem-you-service/test/contract/diandi-019-fixture.ts", import.meta.url), [], {
         silent: true, execArgv: [], env: { MEMORY_TEST_DATABASE_URL: databaseUrl,
+          ...workerEnvironment,
+          ...(mixed ? { DIANDI021_MIXED: "1" } : {}),
+          ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
           DIANDI_019_MEMORY_ACCOUNTS: JSON.stringify({ agentId, accounts: accounts.map(({ source: _, ...identity }) => identity) }) },
       });
       let childLog = "";
@@ -159,12 +174,17 @@ export async function createPropagationFixture(tenantId: string, host: Propagati
       const readyMessage = once(child, "message", { signal: AbortSignal.timeout(15_000) });
       try {
         const [ready] = await Promise.race([readyMessage, closed.then(() => { throw new Error("Memory fixture exited before ready: " + childLog); })]);
-        const peer = ready as { url: string; generationId: string };
+        const peer = ready as { url: string; generationId: string } & MemoryWorkerRoles;
         const local = new URL(peer.url);
         expect(local.hostname).toBe("127.0.0.1");
         expect(local.protocol).toBe("http:");
         memoryOrigin = local.origin;
         generationId = peer.generationId;
+        if (workerEnvironment.MEMORY_FIXTURE_ORDERED_WORKER) {
+          const { url: _url, generationId: _generationId, ...roles } = peer;
+          assertMemoryWorkerRoles(roles);
+          console.log("DIANDI-020 propagation roles " + JSON.stringify(roles));
+        }
         await run(scope);
       } catch (error) {
         if (relayFault && error !== relayFault) throw new AggregateError([error, relayFault], "Propagation scenario and relay assertion failed");
@@ -172,6 +192,7 @@ export async function createPropagationFixture(tenantId: string, host: Propagati
       } finally {
         releaseAll();
         scope.beforeVendorResponse(undefined);
+        await mixedLoad?.stop();
         if (child.connected) child.send("stop");
         const timer = setTimeout(() => child.kill("SIGKILL"), 8_000).unref();
         try {
@@ -229,13 +250,13 @@ export async function createPropagationFixture(tenantId: string, host: Propagati
       expect(created.status, JSON.stringify(created.body)).toBe(201);
       const sessionId = created.body.id as string;
       trackSession(sessionId, owner.ownerId);
-      observations.set(sessionId, {});
       if (hold) gates.set(sessionId, { arrived: Promise.withResolvers(), release: Promise.withResolvers() });
       const key = owner.ownerId + "-feedback-" + label;
       const sourceId = owner.ownerId + "-current";
       const signature = createHmac("sha256", Buffer.from(signingKey, "hex"))
         .update(JSON.stringify([tenantId, owner.ownerId, sessionId, key, owner.entityId, sourceId, sourceId])).digest("hex");
       const marker = owner.ownerId + "-" + label + "-" + sessionId;
+      observations.set(sessionId, { marker });
       const accepted = await agentCall(owner, "/v1/sessions/" + sessionId + "/turns", {
         input: [{ type: "text", text: marker }], stream: false, busyPolicy: "reject",
         metadata: { diandiFeedbackKey: key, diandiHistory: { entityId: owner.entityId, sourceId, sourceGroupId: sourceId, signature } },
@@ -275,6 +296,37 @@ export async function createPropagationFixture(tenantId: string, host: Propagati
     }
     await importVersion(positive, 1);
     await verifyUnaffected("before-load");
+    if (mixed) {
+      await Promise.all(backgroundReaders.map(owner => importVersion(owner, 1)));
+      mixedLoad = startIndependentMemoryLoad({
+        async reads(index) {
+          const owner = backgroundReaders[index % backgroundReaders.length]!;
+          const session = `d21-background-${index}`;
+          const registered = await memory(owner, "/v1/consumers:register", owner.token, {
+            consumer_id: session, session_id: session, agent_id: agentId, capability_profile: "local_hydration_lifecycle",
+            capabilities: ["before_turn", "before_model_step", "before_response", "clear_context", "invalidate_cache", "change_ack", "persist_tool_receipts"],
+            lease_seconds: 30, protocol_versions: { memory_api: ["v1"] },
+          }, `register-${session}`);
+          expect(registered.status).toBe(200);
+          const recalled = await memory(owner, "/v1/context:prepare", owner.token, {
+            turn_ref: { session_id: session, turn_id: `turn-${index}` }, consumer_id: session,
+            purpose: "respond_to_record", about_entity_id: owner.entityId, domains: ["hydration"],
+            current_input: { text: "查一下本机并发失效传播的合成饮水记录。" }, time_basis: "recorded_at", max_items: 1, token_budget: 1200,
+          }, `prepare-${session}`);
+          expect(recalled.status).toBe(200);
+          expect(recalled.body.result_status).toBe("ready");
+          expect(recalled.body.coverage.index_generation).toBe(generationId);
+          expect(recalled.body.freshness.channels.vector).toBe("current");
+          expect(JSON.parse(recalled.body.canonical_injection).items[0]?.source_refs)
+            .toEqual([{ source_id: owner.source, source_version: 1 }]);
+        },
+        async writes(index) {
+          const owner = backgroundWriters[index % backgroundWriters.length]!;
+          const version = Math.floor(index / backgroundWriters.length) + 1;
+          await importVersion(owner, version);
+        },
+      }, () => controlWaveActive);
+    }
     const results = [];
     const allDispatchUpperBounds: number[] = [];
     for (const kind of kinds) {
@@ -307,6 +359,7 @@ export async function createPropagationFixture(tenantId: string, host: Propagati
           expect(priorInputs).toEqual(candidates.map(() => true));
           const priorStatuses = await Promise.all(candidates.map(candidate => turn(candidate)));
           expect(priorStatuses, kind + " candidates immediately before the control").toEqual(candidates.map(() => "inProgress"));
+          controlWaveActive = true;
           const outcomesInWave = await Promise.all(candidates.map(async candidate => {
             const gate = gates.get(candidate.sessionId);
             const beforeHits = hits(candidate);
@@ -371,6 +424,7 @@ export async function createPropagationFixture(tenantId: string, host: Propagati
               content: { structured: { data: { value: "437" } } } });
           }
         } finally {
+          controlWaveActive = false;
           vendorRelease.resolve();
           beforeVendorResponse(undefined);
         }
@@ -399,6 +453,18 @@ export async function createPropagationFixture(tenantId: string, host: Propagati
     // Use a new protected session so the final positive checks the same source under a current
     // consumer lease even when the formal load outlasts the lease used at the beginning.
     await verifyUnaffected("after-load");
+    if (mixedLoad) {
+      const { firstFailure, ...summary } = await mixedLoad.stop();
+      console.log("DIANDI-021 independent Memory load " + JSON.stringify({ backgroundOwners: backgroundReaders.length + backgroundWriters.length,
+        rates: { reads: 5, writes: 2 }, ...summary }));
+      if (firstFailure) throw new Error("Independent Memory background failed", { cause: firstFailure });
+      for (const lane of [summary.reads, summary.writes]) {
+        expect(lane.errors).toBe(0);
+        expect(lane.completed).toBe(lane.planned);
+        expect(Math.abs(lane.planned - lane.plannedByClock)).toBeLessThanOrEqual(1);
+        expect(lane.overlappingControls).toBeGreaterThanOrEqual(1);
+      }
+    }
     expect(vendor.requests).toHaveLength(2 + 2 * kinds.length);
     console.log("DIANDI-019 propagation " + JSON.stringify({ scope: count === 100 ? "formal" : "smoke",
       maxConcurrentCandidates: Math.min(waveSize, count + 1), measurements: results,

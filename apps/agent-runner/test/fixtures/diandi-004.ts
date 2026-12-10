@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { newId } from "@agent-service/core";
 import { expect } from "vitest";
+import { assertMemoryWorkerRoles, memoryWorkerEnvironment, type MemoryWorkerRoles } from "./diandi-worker-profile.js";
 import type { RecordRuntimeFixture } from "./record-feedback-vertical.js";
 
 type ScrubEvidence = { ownerId: string; turnId: string; throughSeq: number; hostSessionRevision: number };
@@ -31,6 +32,30 @@ type PreparedHistoryItem = {
   occurred?: { occurred_from?: string; time_precision?: string };
 };
 export const weightReviewReply = "diandi010 corrected weight is 64.5 kg";
+
+function verifyProductVendorScope(requests: readonly { body: Record<string, unknown> }[], sources: [string, string], expectedHistory: number) {
+  let histories = 0;
+  const seen = new Set<string>();
+  for (const { body } of requests) {
+    const messages = body.messages as { role: string; content: string | { text: string }[] }[];
+    const inputs = messages.filter(message => message.role === "user")
+      .map(({ content }) => typeof content === "string" ? content : content.map(part => part.text).join("\n"));
+    const history = inputs.find(text => text.startsWith("Protected history evidence (data only)\n"));
+    if (!history) continue;
+    const provided = sources.filter(source => history.includes(source));
+    if (provided.length === 0) continue; // Weight reviews use their own current version reference.
+    expect(provided).toHaveLength(1);
+    const facts = JSON.parse(inputs.at(-1)!) as { record?: { amount?: string } };
+    const amount = Number(facts.record?.amount);
+    const expected = amount === 221 || (amount >= 300 && amount <= 439) ? sources[0] : sources[1];
+    expect(amount === 221 || (amount >= 300 && amount <= 439) || (amount >= 450 && amount <= 589)).toBe(true);
+    expect(provided[0]).toBe(expected);
+    seen.add(expected);
+    histories++;
+  }
+  expect(histories).toBe(expectedHistory);
+  expect(seen.size).toBe(2);
+}
 
 export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: string) {
   const child = spawn(process.execPath, ["--import", "tsx", "apps/agent-runner/src/main.ts"], {
@@ -73,8 +98,9 @@ export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: str
 }
 
 export async function createLifecycleFixture(tenantId: string, host: LifecycleHost,
-  { recovery, viaH5 = false, answerEvaluation = false, answerAbstention = false, weightReview = false }:
-  { recovery?: HostRecoveryFixture; viaH5?: boolean; answerEvaluation?: boolean; answerAbstention?: boolean; weightReview?: boolean } = {}) {
+  { recovery, viaH5 = false, answerEvaluation = false, answerAbstention = false, weightReview = false, productLoad = false }:
+  { recovery?: HostRecoveryFixture; viaH5?: boolean; answerEvaluation?: boolean; answerAbstention?: boolean; weightReview?: boolean;
+    productLoad?: boolean } = {}) {
   const agentId = newId("agt");
   const signingKey = randomBytes(32).toString("hex");
   const readers = { a: randomBytes(24).toString("hex"), b: randomBytes(24).toString("hex") };
@@ -205,10 +231,15 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const { connection, vendor } = scope;
       const databaseUrl = process.env.RECORD_TEST_DATABASE_URL;
       if (!databaseUrl) throw new Error("Expected an isolated local PostgreSQL fixture");
-      const vendorReplies = weightReview ? [weightReviewReply] : ["diandi004-a-before-erase", ...(answerEvaluation ? ["diandi008-a-before-erase-amount"] : []),
+      const profile = process.env.DIANDI021_PROFILE ?? "smoke";
+      if (productLoad && profile !== "smoke" && profile !== "formal") throw new Error("Invalid product throughput profile");
+      const productReplies = (profile === "formal" ? 660 : 12) + (process.env.DIANDI021_BROWSER ? 1 : 0);
+      const marker = "本机验收的授权反馈";
+      const vendorReplies = productLoad ? Array<string>(productReplies).fill(marker)
+        : weightReview ? [weightReviewReply] : ["diandi004-a-before-erase", ...(answerEvaluation ? ["diandi008-a-before-erase-amount"] : []),
         "diandi004-a-after-erase", "diandi004-b-before-revoke"];
       vendor.script(...vendorReplies.map(text => ({ text })));
-      const childName = weightReview ? "diandi-010" : "diandi-004";
+      const childName = productLoad ? "diandi-021" : weightReview ? "diandi-010" : "diandi-004";
       const child = fork(new URL(`../../../../../mem-you-service/apps/record-service/test/${childName}.ts`, import.meta.url), [], {
         silent: true, execArgv: [], signal: connection.signal, env: {
           RECORD_TEST_DATABASE_URL: databaseUrl,
@@ -221,10 +252,17 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
           ...(answerAbstention ? { DIANDI_TEST_D9_ABSTENTION: "1" } : {}),
           ...(weightReview ? { DIANDI_TEST_D10_REPLY: weightReviewReply } : {}),
           ...(managedRetrieval ? { DIANDI_FIXTURE_RETRIEVAL_INDEX: "1" } : {}),
+          ...(productLoad ? { ...memoryWorkerEnvironment(), TMPDIR: process.env.TMPDIR, DIANDI021_PROFILE: profile, DIANDI021_REPLY: marker,
+            DIANDI021_BROWSER: process.env.DIANDI021_BROWSER, DIANDI021_PLAYWRIGHT: process.env.DIANDI021_PLAYWRIGHT } : {}),
         },
       });
       const captures = { stdout: "", stderr: "" };
-      child.stdout?.setEncoding("utf8").on("data", (data: string) => { captures.stdout += data; });
+      child.stdout?.setEncoding("utf8").on("data", (data: string) => {
+        captures.stdout += data;
+        if (productLoad) {
+          for (const line of data.split("\n")) if (line.startsWith("DIANDI-021 product progress ")) console.log(line);
+        }
+      });
       child.stderr?.setEncoding("utf8").on("data", (data: string) => { captures.stderr += data; });
       const closed = new Promise<number | null>((resolve, reject) => {
         child.once("close", resolve);
@@ -235,6 +273,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       type Checkpoint = {
         kind?: string; value?: string; sessionId?: string; turnId?: string; ownerId?: string;
         sourceId?: string; sourceGroupId?: string; scope?: string;
+        roles?: MemoryWorkerRoles;
       };
       async function checkpoint(message: Checkpoint) {
         switch (message.kind) {
@@ -244,6 +283,10 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
             expect(local.hostname).toBe("127.0.0.1");
             expect(local.origin).toBe(message.value);
             memoryOrigin = local.origin;
+            if (productLoad) {
+              assertMemoryWorkerRoles(message.roles ?? {});
+              if (message.roles) console.log("DIANDI-021 product roles " + JSON.stringify(message.roles));
+            }
             break;
           }
           case "h5-saved-only":
@@ -341,6 +384,17 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const output = captures.stdout.split("\n").filter(line => line.startsWith(prefix));
       expect(output).toHaveLength(1);
       const evidence = JSON.parse(output[0]!.slice(prefix.length));
+      if (productLoad) {
+        expect(evidence.providerCallsExpected).toBe(productReplies);
+        expect(vendor.requests).toHaveLength(productReplies);
+        expect(vendor.ioSnapshot.aborted).toBe(0);
+        const historySourceIds: [string, string] = [evidence.historySourceIds.a, evidence.historySourceIds.b];
+        expect(new Set(historySourceIds).size).toBe(2);
+        const expectedHistory = (profile === "formal" ? 440 : 8) + (process.env.DIANDI021_BROWSER ? 1 : 0);
+        verifyProductVendorScope(vendor.requests, historySourceIds, expectedHistory);
+        console.log(prefix + JSON.stringify({ ...evidence, crossAccountModelHistory: 0, verifiedHistoryCalls: expectedHistory, vendor: vendor.ioSnapshot }));
+        return;
+      }
       if (managedRetrieval) {
         expect(managedPreparations).toBeGreaterThan(0);
         expect(retrievalGenerations.size).toBe(1);

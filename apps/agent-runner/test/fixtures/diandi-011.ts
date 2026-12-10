@@ -9,6 +9,7 @@ import type { RecordRuntimeFixture } from "./record-feedback-vertical.js";
 import type { makeNativeHostBackup } from "./diandi-012.js";
 import { verifyNativeDerivation } from "./diandi-013.js";
 import { verifyNativeCorrectionRecovery } from "./diandi-015.js";
+import { assertMemoryWorkerRoles, memoryWorkerEnvironment, type MemoryWorkerRoles } from "./diandi-worker-profile.js";
 
 type NativeJournalRow = {
   item_id: string; session_id: string; tenant_id: string; owner_id: string; source_system_id: string;
@@ -28,7 +29,8 @@ export type NativeChatHost = {
 type Receipt = { status: string; operation_id: string; source_id: string; source_version: number };
 export type NativeChatDelivery = { key: string; bytes: string; document: Record<string, unknown>; receipt?: Receipt };
 type Delivery = NativeChatDelivery;
-type MemoryCheckpoint = { kind: string; url?: string; nativeCheckpoint?: string; snapshot?: { bytes: number; sha256: string; files: number } };
+type MemoryCheckpoint = { kind: string; url?: string; nativeCheckpoint?: string; roles?: MemoryWorkerRoles;
+  snapshot?: { bytes: number; sha256: string; files: number } };
 type RestoreScope = {
   kind: "deleted" | "access_revoked"; sessionId: string; liveText: string; pendingText: string;
   applied: Delivery; pending: Delivery; pendingItemId: string;
@@ -168,8 +170,11 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
       const databaseUrl = process.env.RECORD_TEST_DATABASE_URL;
       if (!databaseUrl) throw new Error("Expected an isolated local PostgreSQL fixture");
       const scenario = correctionRecovery ? "diandi-015" : derivation ? "diandi-013" : backup ? "diandi-012" : "diandi-011";
+      const workerEnvironment = memoryWorkerEnvironment(scenario === "diandi-012" || scenario === "diandi-015");
       const child = fork(new URL(`../../../../../mem-you-service/apps/record-service/test/${scenario}.ts`, import.meta.url), [], {
         silent: true, execArgv: [], env: { RECORD_TEST_DATABASE_URL: databaseUrl, DIANDI_TEST_NATIVE_JSON: JSON.stringify(native),
+          ...workerEnvironment,
+          ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
           ...(process.env.D4_POSTGRES_BIN ? { D4_POSTGRES_BIN: process.env.D4_POSTGRES_BIN } : {}) },
       });
       let diagnostic = "";
@@ -192,6 +197,11 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
         if (!checkpoints.length) { check(); expect(checkpoints).not.toHaveLength(0); }
         const message = checkpoints.shift()!;
         expect(message.kind).toBe(kind);
+        if (message.url && workerEnvironment.MEMORY_FIXTURE_ORDERED_WORKER) {
+          expect(message.roles).toBeDefined();
+          assertMemoryWorkerRoles(message.roles!);
+          console.log(`${scenario.toUpperCase()} Memory ${kind} roles ` + JSON.stringify(message.roles));
+        }
         return message;
       }, { timeout: correctionRecovery ? 55_000 : 32_000 });
 
