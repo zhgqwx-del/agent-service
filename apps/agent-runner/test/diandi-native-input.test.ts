@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Item, Session } from "@agent-service/protocol";
 import { verifyDiandiNativeInputBody } from "@agent-service/store";
-import { createDiandiNativeInputAdapter } from "../src/diandi-native-input.js";
+import { createDiandiNativeInputAdapter, nativeChatEvidenceRequest } from "../src/diandi-native-input.js";
 
 const tenantId = "native-test";
 const ownerId = "native-owner";
@@ -17,6 +17,15 @@ const session = {
   agentId: config.agentId, agentVersion: config.agentVersion, metadata: {},
 } as Session;
 const originalText = "原始输入 600 毫升。";
+const evidenceToken = "synthetic-native-evidence-token";
+const evidenceScope = { slot: "reply-style", version: 2 };
+const evidenceDocument = {
+  slot: evidenceScope.slot,
+  ref: { kind: "memory", id: "native-memory-1", version: 2 },
+  memory_kind: "explicit_preference",
+  content: { structured: { schema_id: "conversation.native-declaration", schema_version: 1, data: { value: "详细" } } },
+  source_refs: [{ kind: "source", id: "native-input-2", version: 1 }],
+};
 const item = {
   id: "item_native", sessionId: session.id, turnId: "turn_native", seq: 2, status: "completed",
   createdAtMs: 1_797_129_600_123, completedAtMs: 1_797_129_600_123,
@@ -28,6 +37,84 @@ const adapter = () => createDiandiNativeInputAdapter(JSON.stringify(config), run
 afterEach(() => vi.unstubAllGlobals());
 
 describe("local native input journal adapter", () => {
+  it("projects only exact typed evidence using the independent token and owned session", async () => {
+    const gate = createDiandiNativeInputAdapter(JSON.stringify({
+      ...config, accounts: [{ ...config.accounts[0], evidenceToken }],
+    }), runtime)!;
+    const fetch = vi.fn().mockImplementation(async () => Response.json({ ...evidenceDocument, raw: originalText,
+      content: { ...evidenceDocument.content, text: originalText } }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await gate.evidence(principal, session, evidenceScope, new AbortController().signal))
+      .toEqual({ status: "ok", evidence: evidenceDocument });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const attempt of [1, 2]) {
+      expect(fetch).toHaveBeenNthCalledWith(attempt, new URL("/v1/native-chat:evidence", config.origin), expect.objectContaining({
+        headers: expect.objectContaining({ authorization: `Bearer ${evidenceToken}`,
+          "x-diandi-expected-tenant": tenantId, "x-diandi-expected-owner": ownerId }),
+        body: JSON.stringify({ source_system_id: config.sourceSystemId, conversation_id: session.id, ...evidenceScope }),
+      }));
+    }
+  });
+
+  it("requires an independent evidence credential and rejects nonexact selectors before dispatch", async () => {
+    const signal = new AbortController().signal;
+    expect(() => createDiandiNativeInputAdapter(JSON.stringify({
+      ...config, accounts: [{ ...config.accounts[0], evidenceToken: config.accounts[0]?.token }],
+    }), runtime)).toThrow();
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await expect(adapter().evidence(principal, session, evidenceScope, signal)).rejects.toMatchObject({ status: 404 });
+    const gate = createDiandiNativeInputAdapter(JSON.stringify({
+      ...config, accounts: [{ ...config.accounts[0], evidenceToken }],
+    }), runtime)!;
+    await expect(gate.evidence({ ...principal, userId: "other" }, session, evidenceScope, signal))
+      .rejects.toMatchObject({ status: 404 });
+    for (const input of [{ slot: "reply-style" }, { ...evidenceScope, slot: "Bad slot" }, { ...evidenceScope, projection: "raw" }]) {
+      expect(nativeChatEvidenceRequest.safeParse(input).success).toBe(false);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("withholds stale or unavailable evidence and rejects a mismatched upstream revision", async () => {
+    const gate = createDiandiNativeInputAdapter(JSON.stringify({
+      ...config, accounts: [{ ...config.accounts[0], evidenceToken }],
+    }), runtime)!;
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: { code: "STALE_REFERENCE" }, content: { text: originalText } }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ error: { code: "NOT_FOUND_OR_NOT_VISIBLE" } }, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ ...evidenceDocument, ref: { ...evidenceDocument.ref, version: 3 } }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+    const request = () => gate.evidence(principal, session, evidenceScope, new AbortController().signal);
+    expect(await request()).toEqual({ status: "stale" });
+    await expect(request()).rejects.toMatchObject({ status: 404 });
+    await expect(request()).rejects.toMatchObject({ status: 503 });
+    await expect(request()).rejects.toMatchObject({ status: 503 });
+  });
+
+  it.each([
+    { change: "correction", response: () => Response.json({ error: { code: "STALE_REFERENCE" } }, { status: 409 }), errorStatus: undefined },
+    { change: "revocation", response: () => new Response(null, { status: 404 }), errorStatus: 404 },
+    { change: "provenance mismatch", response: () => Response.json({ ...evidenceDocument,
+      source_refs: [{ ...evidenceDocument.source_refs[0], id: "other-source" }] }), errorStatus: 503 },
+  ])("does not deliver the first held projection after $change", async ({ response, errorStatus }) => {
+    const gate = createDiandiNativeInputAdapter(JSON.stringify({
+      ...config, accounts: [{ ...config.accounts[0], evidenceToken }],
+    }), runtime)!;
+    const held = Promise.withResolvers<Response>();
+    const fetch = vi.fn().mockReturnValueOnce(held.promise).mockImplementationOnce(async () => response());
+    vi.stubGlobal("fetch", fetch);
+    const request = gate.evidence(principal, session, evidenceScope, new AbortController().signal);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    held.resolve(Response.json(evidenceDocument));
+    if (errorStatus === undefined) {
+      await expect(request).resolves.toEqual({ status: "stale" });
+    } else {
+      await expect(request).rejects.toMatchObject({ status: errorStatus });
+    }
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("requires explicit loopback MySQL opt-in and an owned ordinary root session", () => {
     expect(createDiandiNativeInputAdapter(undefined, runtime)).toBeUndefined();
     for (const invalid of [

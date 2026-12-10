@@ -19,18 +19,41 @@ const config = z.object({
     entityId: id,
     token,
     controlToken: token,
+    evidenceToken: token.optional(),
   }).strict()).min(1).max(20),
 }).strict();
 const receipt = z.object({ status: z.literal("applied"), source_id: id, source_version: z.literal(1), operation_id: id });
 const deletionReceipt = z.object({ control_event_id: id, control_generation: z.literal(2), operation_id: id, local_enforced: z.literal(true) });
 const checkReceipt = z.object({ status: z.enum(["active", "suppressed"]) });
 const deletedPage = z.object({ conversation_ids: z.array(id).max(100), next_after_conversation_id: id.optional() });
+export const nativeChatEvidenceRequest = z.object({
+  slot: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+  version: z.number().int().safe().positive(),
+}).strict();
+const nativeChatEvidence = nativeChatEvidenceRequest.pick({ slot: true }).extend({
+  ref: z.object({ kind: z.literal("memory"), id, version: nativeChatEvidenceRequest.shape.version }),
+  memory_kind: z.enum(["fact_evidence", "explicit_preference", "explicit_constraint", "unresolved_item"]),
+  content: z.object({
+    structured: z.object({
+      schema_id: z.literal("conversation.native-declaration"),
+      schema_version: z.literal(1),
+      data: z.object({
+        value: z.string().min(1).refine(value => Buffer.byteLength(value, "utf8") <= 160
+          && value === value.trim() && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)),
+      }),
+    }),
+  }),
+  source_refs: z.tuple([z.object({ kind: z.literal("source"), id, version: z.literal(1) })]),
+}).strip();
+const staleEvidence = z.object({ error: z.object({ code: z.literal("STALE_REFERENCE") }) });
 const loopbackAddresses = new Set(["127.0.0.1", "::1", "[::1]"]);
 
 type NativeStore = Pick<MysqlSessionStore, "claimDiandiNativeInput" | "settleDiandiNativeInput" | "getSession" | "getItem">;
 type Account = z.infer<typeof config>["accounts"][number];
 
 const unavailable = () => new ApiError("draining", "Native chat control is temporarily unavailable.", undefined, true);
+const evidenceUnavailable = () => new ApiError("draining", "Native chat evidence is temporarily unavailable.", undefined, true);
+const missingEvidence = () => new ApiError("not_found", "Native chat evidence is not available in this session.");
 
 export function createDiandiNativeInputAdapter(
   raw: string | undefined, runtime: { host: string; production: boolean; mysqlUrl?: string },
@@ -49,7 +72,9 @@ export function createDiandiNativeInputAdapter(
     || endpoint.username || endpoint.password || endpoint.pathname !== "/" || endpoint.search || endpoint.hash) throw invalid();
   const origin = endpoint.origin;
   const accounts = new Map(cfg.accounts.map(account => [account.ownerId, account]));
-  const credentials = cfg.accounts.flatMap(account => [account.token, account.controlToken]);
+  const credentials = cfg.accounts.flatMap(account => [
+    account.token, account.controlToken, ...(account.evidenceToken ? [account.evidenceToken] : []),
+  ]);
   if (accounts.size !== cfg.accounts.length || new Set(credentials).size !== credentials.length) {
     throw invalid();
   }
@@ -87,6 +112,48 @@ export function createDiandiNativeInputAdapter(
     const decoded = schema.safeParse(await response.json());
     if (!decoded.success) throw unavailable();
     return decoded.data;
+  }
+
+  async function readEvidence(account: Account, evidenceToken: string, body: string,
+    input: z.infer<typeof nativeChatEvidenceRequest>, signal: AbortSignal) {
+    let response: Response;
+    try {
+      response = await request("/v1/native-chat:evidence", account, evidenceToken, body, signal);
+    } catch {
+      throw evidenceUnavailable();
+    }
+    if (!response.ok && response.status !== 409) {
+      await response.body?.cancel().catch(() => {});
+      if ([401, 403, 404, 410].includes(response.status)) throw missingEvidence();
+      throw evidenceUnavailable();
+    }
+    const received: unknown = await response.json().catch(() => { throw evidenceUnavailable(); });
+    if (response.status === 409 && staleEvidence.safeParse(received).success) return { status: "stale" as const };
+    const parsed = nativeChatEvidence.safeParse(received);
+    if (!response.ok || !parsed.success || parsed.data.slot !== input.slot || parsed.data.ref.version !== input.version) {
+      throw evidenceUnavailable();
+    }
+    return { status: "ok" as const, evidence: parsed.data };
+  }
+
+  async function evidence(principal: Principal, session: Session, input: z.infer<typeof nativeChatEvidenceRequest>,
+    signal: AbortSignal) {
+    const account = accounts.get(principal.userId);
+    if (!account?.evidenceToken || principal.tenantId !== cfg.tenantId || !eligibleSession(session, principal.userId)) {
+      throw missingEvidence();
+    }
+    const body = JSON.stringify({ source_system_id: cfg.sourceSystemId, conversation_id: session.id,
+      slot: input.slot, version: input.version });
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(2_500)]);
+    const initial = await readEvidence(account, account.evidenceToken, body, input, deadline);
+    if (initial.status === "stale") return initial;
+    // The initial response can be delayed in transit while a correction or revocation commits.
+    // Validate the exact projection with Memory again before the Host's final ownership check.
+    const confirmed = await readEvidence(account, account.evidenceToken, body, input, deadline);
+    if (confirmed.status === "ok" && JSON.stringify(confirmed.evidence) !== JSON.stringify(initial.evidence)) {
+      throw evidenceUnavailable();
+    }
+    return confirmed;
   }
 
   function deletion(principal: Principal, session: Session, signal: AbortSignal, alreadyEnforced: boolean) {
@@ -228,5 +295,7 @@ export function createDiandiNativeInputAdapter(
     };
   }
 
-  return { plan, start, deletion, restoreDeleted };
+  return { plan, start, deletion, restoreDeleted, evidence };
 }
+
+export type DiandiNativeInputAdapter = NonNullable<ReturnType<typeof createDiandiNativeInputAdapter>>;

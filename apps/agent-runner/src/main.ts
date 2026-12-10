@@ -1374,7 +1374,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   let ready = true;
   const sseAdmission = new SseAdmission(cfg.sseLimits);
   const app = createApp({
-    store, host, providers, tools, diandiHistory, mcpEnabled: mcp?.enabled === true, skillsEnabled: cfg.skills.enabled,
+    store, host, providers, tools, diandiHistory, diandiNativeInput, mcpEnabled: mcp?.enabled === true, skillsEnabled: cfg.skills.enabled,
     mcpRegistryEnabled: cfg.mcpRegistry.enabled, mcpRegistry,
     tenantHooksEnabled: cfg.tenantHooks.enabled, tenantHooks,
     runtimeExtensionsIdentity,

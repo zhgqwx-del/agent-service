@@ -7,6 +7,7 @@ import { Item, Session, Turn } from "@agent-service/protocol";
 import { expect, vi } from "vitest";
 import type { RecordRuntimeFixture } from "./record-feedback-vertical.js";
 import type { makeNativeHostBackup } from "./diandi-012.js";
+import { verifyNativeDerivation } from "./diandi-013.js";
 
 type NativeJournalRow = {
   item_id: string; session_id: string; tenant_id: string; owner_id: string; source_system_id: string;
@@ -31,9 +32,10 @@ type RestoreScope = {
 };
 
 export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner"], host: NativeChatHost,
-  backup?: ReturnType<typeof makeNativeHostBackup>) {
+  backup?: ReturnType<typeof makeNativeHostBackup>, derivation = false) {
   const native = { agentId: newId("agt"), sourceSystemId: "diandi-agent-native", token: randomBytes(24).toString("hex"),
-    reader: randomBytes(24).toString("hex"), controlToken: randomBytes(24).toString("hex") };
+    reader: randomBytes(24).toString("hex"), controlToken: randomBytes(24).toString("hex"),
+    ...(derivation ? { evidenceToken: randomBytes(24).toString("hex") } : {}) };
   const entityId = "person-a";
   let mode: "offline" | "drop-ack" | "holding" | "healthy" = "offline";
   const attempts: Delivery[] = [];
@@ -41,7 +43,20 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
   const held = new Set<string>();
   let controlUnavailable = false;
   const controlResponses: Array<{ status: number; errorCode?: string }> = [];
+  let heldEvidence: { captured(status: number): void; released: Promise<void> } | undefined;
+  const holdNextEvidence = () => {
+    if (heldEvidence) throw new Error("An evidence response is already held");
+    const captured = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const hold = { captured: captured.resolve, released: release.promise };
+    heldEvidence = hold;
+    return { captured: captured.promise, release() {
+      if (heldEvidence === hold) heldEvidence = undefined;
+      release.resolve();
+    } };
+  };
   const paths = ["/v1/sources:upsert", "/v1/native-chat:check", "/v1/native-chat:control", "/v1/native-chat:deleted"];
+  if (derivation) paths.push("/v1/native-chat:evidence");
   let memoryUrl: string | undefined;
   let relayError: unknown;
   const relay = createServer(async (request, response) => {
@@ -50,7 +65,8 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
       if (!path || !paths.includes(path)) throw new Error("Unexpected native preview request path");
       expect(request.method).toBe("POST");
       const controls = path === "/v1/native-chat:control" || path === "/v1/native-chat:deleted";
-      const token = controls ? native.controlToken : native.token;
+      const token = path === "/v1/native-chat:evidence" ? native.evidenceToken : controls ? native.controlToken : native.token;
+      if (!token) throw new Error("Native evidence fixture scope is not configured");
       expect(request.headers.authorization === `Bearer ${token}`).toBe(true);
       expect(request.headers["x-diandi-expected-tenant"]).toBe(owner.tenantId);
       expect(request.headers["x-diandi-expected-owner"]).toBe(owner.userId);
@@ -81,6 +97,12 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
         "x-diandi-expected-tenant": owner.tenantId, "x-diandi-expected-owner": owner.userId,
       }, body: bytes, signal: AbortSignal.timeout(4_000) });
       const reply = await upstream.text();
+      if (path === "/v1/native-chat:evidence" && heldEvidence) {
+        const hold = heldEvidence;
+        heldEvidence = undefined;
+        hold.captured(upstream.status);
+        await hold.released;
+      }
       if (path === "/v1/native-chat:control") {
         const result = JSON.parse(reply) as { error?: { code?: string } };
         controlResponses.push({ status: upstream.status, ...(result.error?.code ? { errorCode: result.error.code } : {}) });
@@ -108,7 +130,8 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
     agentId: native.agentId,
     config: JSON.stringify({ origin: `http://127.0.0.1:${address.port}`, tenantId: owner.tenantId,
       agentId: native.agentId, agentVersion: 1, sourceSystemId: native.sourceSystemId,
-      accounts: [{ ownerId: owner.userId, entityId, token: native.token, controlToken: native.controlToken }] }),
+      accounts: [{ ownerId: owner.userId, entityId, token: native.token, controlToken: native.controlToken,
+        ...(native.evidenceToken ? { evidenceToken: native.evidenceToken } : {}) }] }),
     async close() {
       relay.closeAllConnections();
       await new Promise<void>((resolve, reject) => relay.close(error => error ? reject(error) : resolve()));
@@ -117,7 +140,8 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
       const { connection, vendor } = scope;
       const databaseUrl = process.env.RECORD_TEST_DATABASE_URL;
       if (!databaseUrl) throw new Error("Expected an isolated local PostgreSQL fixture");
-      const child = fork(new URL(`../../../../../mem-you-service/apps/record-service/test/${backup ? "diandi-012" : "diandi-011"}.ts`, import.meta.url), [], {
+      const scenario = derivation ? "diandi-013" : backup ? "diandi-012" : "diandi-011";
+      const child = fork(new URL(`../../../../../mem-you-service/apps/record-service/test/${scenario}.ts`, import.meta.url), [], {
         silent: true, execArgv: [], env: { RECORD_TEST_DATABASE_URL: databaseUrl, DIANDI_TEST_NATIVE_JSON: JSON.stringify(native),
           ...(process.env.D4_POSTGRES_BIN ? { D4_POSTGRES_BIN: process.env.D4_POSTGRES_BIN } : {}) },
       });
@@ -310,6 +334,18 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
       try {
         const { url } = await checkpoint("ready");
         pointToMemory(url);
+
+        if (derivation) {
+          await verifyNativeDerivation({
+            host, scope, enable, request, chat, check, attempts, forwarded,
+            setMode: value => { mode = value; },
+            send: message => { child.send(message); },
+            checkpoint, holdNextEvidence,
+          });
+          expect(await closed, diagnostic).toBe(0);
+          verified = true;
+          return;
+        }
 
         if (backup) {
           await verifyLifecycle(backup);
