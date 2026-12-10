@@ -204,6 +204,8 @@ export interface SessionHostDeps {
   lifecycleHooks?: LifecycleHookService;
   turnEvidence?: TurnEvidenceGate;
   planDiandiNativeInput?: (principal: Principal, session: Session, item: Item) => CommitBatch["diandiNativeInput"];
+  prepareDiandiNativeDeletion?: (principal: Principal, session: Session, signal: AbortSignal,
+    alreadyEnforced: boolean) => (NonNullable<CommitBatch["diandiNativeDeletion"]> & { confirm(): Promise<void> }) | undefined;
   /** Fresh whole-configured-fleet proof at actual extension/provider admission, never a cached capability. */
   authorizeRuntimeExtensions?: (signal: AbortSignal) => Promise<void>;
   subagents?: { enabled: boolean; maxDepth: number; maxConcurrent: number; maxTasks: number };
@@ -1552,6 +1554,12 @@ export class SessionHost {
     return this.serialiseSessionStart(sessionId, () => this.deleteSessionLocked(principal, sessionId));
   }
 
+  /** The local adapter calls this only after observing an enforced delete from its control authority. */
+  async restoreDiandiNativeDeletedSession(principal: Principal, sessionId: string): Promise<void> {
+    await this.assertOrdinaryControl(principal, sessionId);
+    return this.serialiseSessionStart(sessionId, () => this.deleteSessionLocked(principal, sessionId, true));
+  }
+
   /**
    * Internal draining-phase operation. It proves the worker claim under the session fence and stops
    * only execution owned by this runner. Durable orphan repair and tombstoning belong to the later
@@ -1805,7 +1813,7 @@ export class SessionHost {
     if (local?.erasureDrainTimedOut) throw new ErasureLocalTurnFencedError();
   }
 
-  private async deleteSessionLocked(principal: Principal, sessionId: string): Promise<void> {
+  private async deleteSessionLocked(principal: Principal, sessionId: string, alreadyEnforced = false): Promise<void> {
     if (!principal.userId) throw new ApiError("unauthorized", "an end-user identity is required to delete a session");
     let lifecycle = await this.deps.store.getSessionLifecycle(principal.tenantId, principal.userId, sessionId);
     if (!lifecycle) throw new ApiError("not_found", "session not found");
@@ -1912,6 +1920,11 @@ export class SessionHost {
       const deletionGeneration = lifecycle.deletionGeneration + 1;
       events.push({ type: "session/deleted", sessionId, emittedAtMs: now, deletionGeneration });
 
+      const diandiNativeDeletion = this.deps.prepareDiandiNativeDeletion?.(principal, session, leaseGuard.abort.signal, alreadyEnforced);
+      if (alreadyEnforced && !diandiNativeDeletion) throw new ApiError("not_found", "session not found");
+      const nativeScope = diandiNativeDeletion && {
+        tenantId: diandiNativeDeletion.tenantId, ownerId: diandiNativeDeletion.ownerId, sourceSystemId: diandiNativeDeletion.sourceSystemId,
+      };
       leaseGuard.assertOwned();
       const result = await leaseGuard.wait(this.deps.store.commitOrdinarySessionDelete(this.writeAdmission({
         sessionId,
@@ -1929,8 +1942,9 @@ export class SessionHost {
         approvals,
         items,
         events,
+        ...(nativeScope ? { diandiNativeDeletion: nativeScope } : {}),
         sessionPatch: { autoApprovedTools: [] },
-      }, leaseGuard)));
+      }, leaseGuard), diandiNativeDeletion?.confirm));
       // This second database observation is strictly after the tombstone transaction committed.
       // Failure leaves an unsealed, non-executable origin for exact owner retry/recovery.
       let sealFailed = false;

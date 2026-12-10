@@ -19,6 +19,7 @@ import { createHistoryFixture } from "./fixtures/diandi-003.js";
 import { createLifecycleFixture, startLifecycleRunnerProcess, weightReviewReply } from "./fixtures/diandi-004.js";
 import { makeHydrationHostBackup } from "./fixtures/diandi-005.js";
 import { createNativeChatFixture, type NativeChatHost } from "./fixtures/diandi-011.js";
+import { makeNativeHostBackup } from "./fixtures/diandi-012.js";
 import { createSourceAuthorityExecutor } from "./fixtures/mysql-authority.js";
 import { startRouter } from "../../agent-router/src/main.js";
 import { startRunner } from "../src/main.js";
@@ -86,13 +87,14 @@ const diandi008 = process.env.AGENT_SERVICE_DIANDI_008 === "1";
 const diandi009 = process.env.AGENT_SERVICE_DIANDI_009 === "1";
 const diandi010 = process.env.AGENT_SERVICE_DIANDI_010 === "1";
 const diandi011 = process.env.AGENT_SERVICE_DIANDI_011 === "1";
+const diandi012 = process.env.AGENT_SERVICE_DIANDI_012 === "1";
 const lifecycle = diandi004 || diandi005 || diandi007 || diandi008 || diandi009 || diandi010;
 const suite = process.env.AGENT_SERVICE_INTEGRATION ? describe : describe.skip;
 function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
   it(name, async context => {
     const base = fixtureBases(), suffix = randomBytes(12).toString("hex");
     const database = `agent_service_record_test_${suffix}`, prefix = `record_reference_test_${suffix}`, mysqlUrl = at(base.sql, database);
-    const owner = diandi002 || diandi003 || lifecycle || diandi011 ? { tenantId: "fixture-tenant", userId: "owner-a" }
+    const owner = diandi002 || diandi003 || lifecycle || diandi011 || diandi012 ? { tenantId: "fixture-tenant", userId: "owner-a" }
       : { tenantId: "record-reference-tenant", userId: "alice" };
     const key = `record-reference-${randomBytes(24).toString("hex")}`, providerKey = "record-reference-fake-key";
     const internalToken = randomBytes(32).toString("hex"), master = randomBytes(32).toString("hex");
@@ -178,7 +180,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
       runtime = await prepareMysqlRuntimeFixture(witness, {
         async schemaExecutor(options) {
           await MysqlSessionStore.runSchemaOperation(options);
-          if (diandi011 && options.operation === "migrate") {
+          if ((diandi011 || diandi012) && options.operation === "migrate") {
             const sql = await readFile(new URL("../../../tools/diandi-native-input-journal.sql", import.meta.url), "utf8");
             const qualified = sql.replace("EXISTS diandi_native_input_journal", `EXISTS \`${database}\`.diandi_native_input_journal`)
               .replace("REFERENCES items(", `REFERENCES \`${database}\`.items(`);
@@ -231,7 +233,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
         }
         throw new Error("Router did not recover the restarted runner");
       }
-      if (diandi011) {
+      if (diandi011 || diandi012) {
         nativeChat = await createNativeChatFixture(owner, {
           stop: stopRunner,
           restart: restartRunner,
@@ -256,7 +258,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
             try { await work(); }
             finally { await admin!.query({ sql: `DROP TRIGGER ${trigger}`, timeout: 5_000 }); }
           },
-        });
+        }, diandi012 ? makeNativeHostBackup(base.sql, database, scratch) : undefined);
       }
       if (lifecycle) {
         const backup = diandi005 ? makeHydrationHostBackup(base.sql, database, scratch) : undefined;
@@ -321,6 +323,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
       await start(() => startRouter({ NODE_ENV: "test", ROUTER_HOST: "127.0.0.1", ROUTER_PORT: "0", RUNNERS: runnerUrl,
         INTERNAL_ROUTER_TOKEN: internalToken, REDIS_URL: base.redis.toString(), REDIS_PREFIX: prefix,
         REDIS_NAMESPACE_ID: `record_reference_${suffix}`, HEALTH_INTERVAL_MS: "1000", SHUTDOWN_GRACE_MS: "0",
+        ...(diandi012 ? { SESSION_TOMBSTONE_ENABLED: "1" } : {}),
       }), value => { router = value;
         routerListeners = new Map(signals.map(name => [name, process.listeners(name).filter(listener => !beforeRouter.get(name)!.includes(listener))])); });
       const routerUrl = await listeningUrl(router!.server as HttpServer); check();
@@ -408,6 +411,10 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
 
 // The synthetic App runs through the same real router and runner listeners as DIANDI.
 suite("record assistant reference through real router/Pi/MySQL/Redis", () => {
+  if (diandi012) {
+    recordRuntimeTest("DIANDI-012 gates erased and revoked native input across live delivery, restart and two database restores", undefined, 190_000);
+    return;
+  }
   if (diandi011) {
     recordRuntimeTest("DIANDI-011 native input journal resumes two delivery failures through real Memory HTTP", undefined, 160_000);
     return;

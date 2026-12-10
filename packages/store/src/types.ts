@@ -20,7 +20,7 @@ import type { SkillRegistryStore } from "./skills.js";
 import type { McpRegistryStore } from "./mcp-registry.js";
 import type { TenantWebhookStore } from "./tenant-webhooks.js";
 import type { SubagentStore } from "./subagents.js";
-import type { DiandiNativeInputPlan } from "./diandi-native-input.js";
+import type { DiandiNativeInputPlan, DiandiNativeInputScope } from "./diandi-native-input.js";
 
 export interface ApiKeyRecord {
   keyId: string;
@@ -318,6 +318,8 @@ export interface CommitBatch {
   idempotency?: IdempotencyReceiptInput;
   /** Local native chat preview. The original item and its first-write plan share one transaction. */
   diandiNativeInput?: DiandiNativeInputPlan;
+  /** An ordinary native-chat delete must have its independent control confirmed before commit. */
+  diandiNativeDeletion?: DiandiNativeInputScope;
   sessionPatch?: Partial<Pick<Session, "status" | "title" | "usage" | "contextEpoch" | "metadata" | "autoApprovedTools" | "lastCompactionSeq">>;
 }
 
@@ -342,6 +344,7 @@ export function assertPureFenceClaim(batch: CommitBatch): void {
     || batch.usageEntries?.length
     || batch.idempotency
     || batch.diandiNativeInput
+    || batch.diandiNativeDeletion
     || batch.sessionPatch
   ) {
     throw new Error("fenceClaim must be a pure fence-only commit");
@@ -595,7 +598,7 @@ export interface SessionStore extends SkillRegistryStore, McpRegistryStore, Tena
   /** The single fenced write path for anything that belongs to a session. */
   commit(batch: CommitBatch): Promise<CommitResult>;
   /** Trusted ordinary API DELETE writer only; generic commit never accepts provenance input. */
-  commitOrdinarySessionDelete(batch: CommitBatch): Promise<CommitResult>;
+  commitOrdinarySessionDelete(batch: CommitBatch, confirmNativeDeletion?: () => Promise<void>): Promise<CommitResult>;
   /** Trusted host only: provider provenance is checked at the real stream-result boundary. */
   commitPersistedProviderStepFailure(input: import("./tenant-telemetry-persisted-provider-capture.js").CommitPersistedProviderStepFailureInput): Promise<import("./tenant-telemetry-persisted-provider-capture.js").CommitPersistedProviderStepFailureResult>;
 

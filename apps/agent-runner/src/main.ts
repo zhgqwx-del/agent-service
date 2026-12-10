@@ -1054,6 +1054,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
     store, erasureStore: store, lease, bus, providers, tools, mcp, registeredMcp: mcpRegistry, skills, hooks, tenantWebhooks: tenantHooks, blobs, tenantRuntime,
     lifecycleHooks, authorizeRuntimeExtensions, turnEvidence: diandiHistory,
     planDiandiNativeInput: diandiNativeInput?.plan,
+    prepareDiandiNativeDeletion: diandiNativeInput?.deletion,
     subagents: cfg.subagents,
     logger: runnerRuntimeLogger,
     onOwnershipLost: () => emitRunnerTelemetryEvent("runner.runtime.ownership_lost"),
@@ -1078,6 +1079,16 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
       sseLimits: cfg.sseLimits,
     },
   });
+  if (diandiNativeInput && diandiNativeInputStore) {
+    try {
+      await diandiNativeInput.restoreDeleted(diandiNativeInputStore,
+        (principal, sessionId) => host.restoreDiandiNativeDeletedSession(principal, sessionId));
+    } catch (error) {
+      hooksInitializationFailed = true;
+      await mcp?.close().catch(() => {});
+      throw error;
+    }
+  }
   const lifecycleOutbox = new LifecycleOutboxDispatcher({
     store, bus, logger: runnerRuntimeLogger,
   }, {

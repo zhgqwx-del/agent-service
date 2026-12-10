@@ -28740,7 +28740,8 @@ export class MemorySessionStore implements SessionStore, LifecycleOutboxStore, B
     return clone(manifest);
   }
 
-  async commitOrdinarySessionDelete(batch: CommitBatch): Promise<CommitResult> {
+  async commitOrdinarySessionDelete(batch: CommitBatch, confirmNativeDeletion?: () => Promise<void>): Promise<CommitResult> {
+    if (confirmNativeDeletion) throw new Error("Native input preview requires the MySQL session store.");
     assertNoCallerOrdinaryDeleteOrigin(batch.lifecycle);
     if (batch.lifecycle?.type !== "tombstone" || batch.lifecycle.purgeAfterMs != null) {
       throw new Error("ordinary DELETE requires an unscheduled tombstone");
@@ -28785,7 +28786,7 @@ export class MemorySessionStore implements SessionStore, LifecycleOutboxStore, B
     const captureContext = this.persistedProviderCaptureCommitContexts.get(batch);
     const webhookContext = this.tenantWebhookCommitContexts.get(batch);
     assertPureFenceClaim(batch);
-    if (batch.diandiNativeInput) throw new Error("Native input preview requires the MySQL session store.");
+    if (batch.diandiNativeInput || batch.diandiNativeDeletion) throw new Error("Native input preview requires the MySQL session store.");
     assertTombstoneEvent(batch);
     assertCommitResourceOwnership(batch);
     assertBlobBindingsMatch(batch.items, batch.blobBindings);

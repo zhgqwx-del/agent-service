@@ -8,12 +8,13 @@ const ownerId = "native-owner";
 const config = {
   origin: "http://127.0.0.1:8768",
   tenantId, agentId: "agt_native", agentVersion: 1, sourceSystemId: "native-local",
-  accounts: [{ ownerId, entityId: "native-self", token: "synthetic-native-input-token" }],
+  accounts: [{ ownerId, entityId: "native-self", token: "synthetic-native-input-token", controlToken: "synthetic-native-control-token" }],
 };
 const runtime = { host: "127.0.0.1", production: false, mysqlUrl: "mysql://native@127.0.0.1:3306/native_test" };
 const principal = { tenantId, userId: ownerId };
 const session = {
-  id: "sess_native", tenantId, userId: ownerId, agentId: config.agentId, agentVersion: config.agentVersion, metadata: {},
+  id: "sess_10000000-0000-7000-8000-000000000001", tenantId, userId: ownerId,
+  agentId: config.agentId, agentVersion: config.agentVersion, metadata: {},
 } as Session;
 const originalText = "原始输入 600 毫升。";
 const item = {
@@ -35,6 +36,9 @@ describe("local native input journal adapter", () => {
       expect(() => createDiandiNativeInputAdapter(JSON.stringify(config), { ...runtime, ...invalid })).toThrow();
     }
     expect(() => createDiandiNativeInputAdapter(JSON.stringify({ ...config, origin: "http://192.0.2.1" }), runtime)).toThrow();
+    expect(() => createDiandiNativeInputAdapter(JSON.stringify({ ...config,
+      accounts: [{ ...config.accounts[0], controlToken: config.accounts[0]?.token }],
+    }), runtime)).toThrow();
     const gate = adapter();
     expect(gate.plan({ ...principal, userId: "someone-else" }, session, item)).toBeUndefined();
     expect(gate.plan(principal, { ...session, agentVersion: 2 }, item)).toBeUndefined();
@@ -72,7 +76,7 @@ describe("local native input journal adapter", () => {
       getItem: vi.fn().mockResolvedValue(item),
       settleDiandiNativeInput: vi.fn().mockResolvedValue(undefined),
     };
-    const fetch = vi.fn().mockResolvedValue(Response.json({
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ status: "active" })).mockResolvedValueOnce(Response.json({
       status: "applied", source_id: plan.sourceId, source_version: 1, operation_id: "native-operation",
     }));
     vi.stubGlobal("fetch", fetch);
@@ -81,7 +85,10 @@ describe("local native input journal adapter", () => {
       await vi.waitFor(() => {
         expect(store.settleDiandiNativeInput).toHaveBeenCalledWith(claim, { state: "applied", operationId: "native-operation" });
       });
-      expect(fetch).toHaveBeenCalledWith(new URL("/v1/sources:upsert", config.origin), expect.objectContaining({
+      expect(fetch).toHaveBeenNthCalledWith(1, new URL("/v1/native-chat:check", config.origin), expect.objectContaining({
+        body: JSON.stringify({ source_system_id: config.sourceSystemId, conversation_id: session.id }),
+      }));
+      expect(fetch).toHaveBeenNthCalledWith(2, new URL("/v1/sources:upsert", config.origin), expect.objectContaining({
         body: verifyDiandiNativeInputBody(plan, item),
         headers: expect.objectContaining({
           "idempotency-key": plan.idempotencyKey, "x-diandi-expected-owner": ownerId, "x-diandi-expected-tenant": tenantId,
@@ -93,25 +100,80 @@ describe("local native input journal adapter", () => {
   });
 
   it.each([
-    { readable: false, outcome: "suppressed" },
-    { readable: true, outcome: "blocked" },
-  ])("settles a pending entry as $outcome when its item or grant is unavailable", async ({ readable, outcome }) => {
+    { status: 200, gate: "suppressed", checksItem: false, state: "suppressed" },
+    { status: 404, gate: undefined, checksItem: false, state: "suppressed" },
+    { status: 503, gate: undefined, checksItem: false, state: undefined },
+    { status: 200, gate: "active", checksItem: true, state: "suppressed" },
+  ])("keeps the previously pending payload local with preflight $status $gate", async ({ status, gate: gateStatus, checksItem, state }) => {
     const gate = adapter();
     const claim = { ...gate.plan(principal, session, item)!, attempts: 1 };
     const store = {
       claimDiandiNativeInput: vi.fn().mockResolvedValueOnce(claim).mockResolvedValue(undefined),
       getSession: vi.fn().mockResolvedValue(session),
-      getItem: vi.fn().mockResolvedValue(readable ? item : null),
+      getItem: vi.fn().mockResolvedValue(null),
       settleDiandiNativeInput: vi.fn().mockResolvedValue(undefined),
     };
-    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+    const fetch = vi.fn().mockResolvedValue(Response.json(gateStatus ? { status: gateStatus } : {}, { status }));
     vi.stubGlobal("fetch", fetch);
-    const worker = gate.start(store, vi.fn());
+    const retry = vi.fn();
+    const worker = gate.start(store, retry);
     try {
-      await vi.waitFor(() => expect(store.settleDiandiNativeInput).toHaveBeenCalledWith(claim, { state: outcome }));
-      expect(fetch).toHaveBeenCalledTimes(readable ? 1 : 0);
+      if (state) await vi.waitFor(() => expect(store.settleDiandiNativeInput).toHaveBeenCalledWith(claim, { state }));
+      else {
+        await vi.waitFor(() => expect(retry).toHaveBeenCalled());
+        expect(store.settleDiandiNativeInput).not.toHaveBeenCalled();
+      }
+      expect(store.getItem).toHaveBeenCalledTimes(checksItem ? 1 : 0);
+      expect(fetch).toHaveBeenCalledTimes(1);
     } finally {
       await worker.stop();
     }
+  });
+
+  it("requires matching durable deletion confirmation and reuses the exact event after a temporary failure", async () => {
+    const gate = adapter();
+    const signal = new AbortController().signal;
+    expect(gate.deletion({ ...principal, userId: "another" }, session, signal, false)).toBeUndefined();
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockImplementationOnce(async (_url, request: RequestInit) => {
+        const body = JSON.parse(String(request.body));
+        return Response.json({ control_event_id: body.control_event_id, operation_id: "control-op",
+          control_generation: 2, local_enforced: true });
+      });
+    vi.stubGlobal("fetch", fetch);
+    await expect(gate.deletion(principal, session, signal, false)?.confirm()).rejects.toMatchObject({ status: 503 });
+    await gate.deletion(principal, session, signal, false)?.confirm();
+    const first = fetch.mock.calls[0]![1] as RequestInit;
+    const second = fetch.mock.calls[1]![1] as RequestInit;
+    expect(second.body).toBe(first.body);
+    expect(second.headers).toEqual(first.headers);
+    const body = JSON.parse(String(first.body));
+    expect(first.headers).toMatchObject({ authorization: `Bearer ${config.accounts[0]?.controlToken}`,
+      "idempotency-key": body.control_event_id, "x-diandi-expected-owner": ownerId });
+    expect(body).toEqual({ control_event_id: expect.stringMatching(/^native-delete-[a-f0-9]{64}$/),
+      control_position: body.control_event_id, control_generation: 2, control_kind: "deleted",
+      conversation_id: session.id, source_system_id: config.sourceSystemId });
+    await gate.deletion(principal, session, signal, true)?.confirm();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("replays the authorized deleted pages and refuses startup when the control is unavailable", async () => {
+    const otherId = "sess_10000000-0000-7000-8000-000000000002";
+    const otherSystemConversation = `${session.id}.external`;
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({
+      conversation_ids: [session.id, otherSystemConversation], next_after_conversation_id: otherSystemConversation,
+    })).mockResolvedValueOnce(Response.json({ conversation_ids: [otherId] }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+    const gate = adapter();
+    const store = { getSessionLifecycle: vi.fn().mockResolvedValueOnce({ session }).mockResolvedValueOnce(null) };
+    const restore = vi.fn().mockResolvedValue(undefined);
+    await gate.restoreDeleted(store, restore);
+    expect(store.getSessionLifecycle.mock.calls).toEqual([[tenantId, ownerId, session.id], [tenantId, ownerId, otherId]]);
+    expect(restore.mock.calls).toEqual([[principal, session.id]]);
+    expect(fetch).toHaveBeenNthCalledWith(2, new URL("/v1/native-chat:deleted", config.origin), expect.objectContaining({
+      body: JSON.stringify({ source_system_id: config.sourceSystemId, after_conversation_id: otherSystemConversation }),
+    }));
+    await expect(gate.restoreDeleted(store, restore)).rejects.toMatchObject({ status: 503 });
   });
 });

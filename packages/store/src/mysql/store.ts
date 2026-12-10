@@ -9198,6 +9198,7 @@ export class MysqlSessionStore implements
   private ordinarySessionDeleteGraceSchemaInstalled = false;
   private ordinaryUsageRetentionSchemaInstalled = false;
   private readonly ordinaryDeleteCommitBatches = new WeakSet<CommitBatch>();
+  private readonly nativeDeleteConfirmations = new WeakMap<CommitBatch, () => Promise<void>>();
   private persistedProviderCaptureSchemaInstalled = false;
   private tenantTelemetryRetainedSourceSchemaInstalled = false;
   private tenantTelemetryCaptureCheckpointSchemaInstalled = false;
@@ -46254,18 +46255,23 @@ export class MysqlSessionStore implements
       (write_operation_sha256,tenant_id,source_session_ref_sha256,source_turn_ref_sha256,source_item_ref_sha256,source_step_index,source_event_seq,fence_token,begin_last_seq,end_last_seq,event_count,business_batch_sha256,receipt_sha256,receipt_json)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,[r.writeOperationSha256,r.tenantId,r.sourceSessionRefSha256,r.sourceTurnRefSha256,r.sourceItemRefSha256,r.sourceStepIndex,r.sourceEventSeq,r.fenceToken,r.beginLastSeq,r.endLastSeq,r.eventCount,r.businessBatchSha256,r.receiptSha256,json(r)]);
   }
-  async commitOrdinarySessionDelete(batch: CommitBatch): Promise<CommitResult> {
+  async commitOrdinarySessionDelete(batch: CommitBatch, confirmNativeDeletion?: () => Promise<void>): Promise<CommitResult> {
     assertNoCallerOrdinaryDeleteOrigin(batch.lifecycle);
     if (batch.lifecycle?.type !== "tombstone" || batch.lifecycle.purgeAfterMs != null) {
       throw new Error("ordinary DELETE requires an unscheduled tombstone");
     }
     assertTombstoneEvent(batch);
+    if (Boolean(batch.diandiNativeDeletion) !== Boolean(confirmNativeDeletion)) {
+      throw new Error("Native chat cleanup requires both a scoped write and a control confirmation");
+    }
     const marked = { ...batch }; transferSessionWriteAdmission(batch, marked);
     this.ordinaryDeleteCommitBatches.add(marked);
+    if (confirmNativeDeletion) this.nativeDeleteConfirmations.set(marked, confirmNativeDeletion);
     try {
       return await this.commit(marked);
     } finally {
       this.ordinaryDeleteCommitBatches.delete(marked);
+      this.nativeDeleteConfirmations.delete(marked);
     }
   }
 
@@ -46288,6 +46294,7 @@ export class MysqlSessionStore implements
     const webhookContext=this.tenantWebhookCommitContexts.get(batch);
     assertNoCallerOrdinaryDeleteOrigin(batch.lifecycle);
     const ordinaryDeleteGraceOrigin = this.ordinaryDeleteCommitBatches.has(batch);
+    const confirmNativeDeletion = this.nativeDeleteConfirmations.get(batch);
     assertPureFenceClaim(batch);
     assertTombstoneEvent(batch);
     assertCommitResourceOwnership(batch);
@@ -46758,6 +46765,20 @@ export class MysqlSessionStore implements
         }
       }
       if (webhookStage) await webhookStage.finish();
+      const nativeDeletion = batch.diandiNativeDeletion;
+      if (nativeDeletion) {
+        if (!confirmNativeDeletion || !ordinaryDeleteGraceOrigin || batch.lifecycle?.type !== "tombstone" || delegatedProjection
+          || nativeDeletion.tenantId !== tenantId || nativeDeletion.ownerId !== userId) {
+          throw new Error("Native chat cleanup requires the owned ordinary session tombstone");
+        }
+        await conn.execute(`UPDATE items i STRAIGHT_JOIN diandi_native_input_journal j ON i.item_id=j.item_id
+          SET j.state='suppressed', j.memory_operation_id=NULL
+          WHERE i.session_id=? AND j.session_id=? AND j.tenant_id=? AND j.owner_id=? AND j.source_system_id=?`,
+        [batch.sessionId, batch.sessionId, tenantId, userId, nativeDeletion.sourceSystemId]);
+        // Confirm the independent gate only after local validation and while the session lock is
+        // held. A failed local COMMIT is repaired from that gate before a recovered Runner serves.
+        await confirmNativeDeletion();
+      }
       const result = {
         events,
         lastSeq: seq,
