@@ -20,9 +20,12 @@ const configSchema = z.object({
     cleanupToken: bearer.optional(),
   }).strict()).min(1),
 }).strict();
+const answerField = z.enum(["occurred_at", "amount_ml"]);
 const historyQuery = z.object({
   text: z.string().refine(value => value.trim().length > 0 && Buffer.byteLength(value, "utf8") <= 4_096),
   timeBasis: z.enum(["recorded_at", "occurred"]),
+  answerFields: z.array(answerField).min(1).max(2)
+    .refine(fields => new Set(fields).size === fields.length).optional(),
 }).strict();
 const descriptor = z.object({ entityId: id, sourceId: id, sourceGroupId: id, signature: digest, historyQuery: historyQuery.optional() }).strict();
 const bundle = z.object({
@@ -37,6 +40,23 @@ const injection = z.object({
   items: z.array(z.unknown()).max(8),
   gaps: z.array(z.unknown()),
 }).strict();
+const drinkingEvidence = z.object({
+  authority_kind: z.literal("external_committed"),
+  usage: z.literal("historical_context_only"),
+  selection_reason: z.enum(["lexical", "structured"]),
+  source_refs: z.tuple([z.object({ source_id: id, source_version: z.number().int().positive().safe() })]),
+  content: z.object({ structured: z.object({
+    schema_id: z.literal("hydration.beverage"), schema_version: z.literal(1),
+    data: z.object({ unit: z.literal("ml"), beverage_kind: z.literal("water"),
+      value: z.string().regex(/^\d+(?:\.\d{1,3})?$/).refine(value => Number(value) > 0 && Number(value) <= 10_000_000) }),
+  }) }),
+  occurred: z.unknown().optional(),
+});
+const occurrencePoint = z.object({
+  time_precision: z.enum(["minute", "second"]),
+  occurred_from: z.string().datetime({ offset: true }),
+  timezone: z.string().min(1).max(64),
+});
 const validation = z.object({
   results: z.tuple([z.object({ bundle_id: id, status: z.string() })]),
 });
@@ -55,6 +75,14 @@ const denied = () => new ApiError("forbidden", "Protected history is unavailable
 function parseJson(raw: string): unknown {
   try { return JSON.parse(raw); }
   catch { return undefined; }
+}
+
+function canAnswerHistory(fields: z.infer<typeof answerField>[], evidence: z.infer<typeof injection>, currentSourceId: string): boolean {
+  // A budget-limited bundle can contain one item even when the search matched several.
+  if (evidence.items.length !== 1 || evidence.gaps.length > 0) return false;
+  const item = drinkingEvidence.safeParse(evidence.items[0]);
+  if (!item.success || item.data.source_refs[0].source_id === currentSourceId) return false;
+  return !fields.includes("occurred_at") || occurrencePoint.safeParse(item.data.occurred).success;
 }
 
 export interface DiandiHistoryAdapter extends TurnEvidenceGate {
@@ -179,7 +207,8 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
       if (!trusted || !request.success || !key || metadata.diandiFeedbackKey !== key) throw denied();
       const { entityId, sourceId, sourceGroupId, signature, historyQuery } = request.data;
       if (entityId !== trusted.entityId) throw denied();
-      const queryFields = historyQuery ? [historyQuery.text, historyQuery.timeBasis] : [];
+      const queryFields = historyQuery ? [historyQuery.text, historyQuery.timeBasis,
+        ...(historyQuery.answerFields ? [historyQuery.answerFields] : [])] : [];
       const expected = createHmac("sha256", signingKey)
         .update(JSON.stringify([principal.tenantId, principal.userId, session.id, key, entityId, sourceId, sourceGroupId, ...queryFields]))
         .digest();
@@ -213,10 +242,15 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
           if (!result.success) throw unavailable();
           const { bundle_id, bundle_hash, canonical_injection, expires_at } = result.data;
           if (Buffer.byteLength(canonical_injection, "utf8") > 32_768
-            || !injection.safeParse(parseJson(canonical_injection)).success
             || !(Date.parse(expires_at) > Date.now())
             || bundle_hash !== "sha256:" + createHash("sha256").update(canonical_injection, "utf8").digest("hex")) {
             throw unavailable();
+          }
+          const evidence = injection.safeParse(parseJson(canonical_injection));
+          if (!evidence.success) throw unavailable();
+          if (historyQuery?.answerFields && !canAnswerHistory(historyQuery.answerFields, evidence.data, sourceId)) {
+            if (!trusted.cleanupToken) throw unavailable();
+            return { bundleId: bundle_id, canonicalInjection: canonical_injection, deterministicReply: "无法确定。" };
           }
           return { bundleId: bundle_id, canonicalInjection: canonical_injection };
         },

@@ -29,7 +29,12 @@ export interface TurnEvidenceAuthority {
   assertDestination(target: Parameters<typeof fetch>[0]): void;
   /** Register the consumer before the first host copy is written. */
   register?(signal: AbortSignal): Promise<void>;
-  prepare(turnId: string, signal: AbortSignal): Promise<{ bundleId: string; canonicalInjection: string }>;
+  prepare(turnId: string, signal: AbortSignal): Promise<{
+    bundleId: string;
+    canonicalInjection: string;
+    /** Local reply derived by the authority. The host still binds and validates the bundle. */
+    deterministicReply?: string;
+  }>;
 }
 
 export interface TurnEvidenceGate {

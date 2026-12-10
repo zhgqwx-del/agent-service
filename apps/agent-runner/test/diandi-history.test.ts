@@ -23,6 +23,35 @@ const signature = createHmac("sha256", Buffer.from(signingKey, "hex"))
   .update(JSON.stringify([tenantId, userId, sessionId, feedbackKey, entityId, sourceId, sourceGroupId])).digest("hex");
 const signed = { diandiFeedbackKey: feedbackKey, diandiHistory: { entityId, sourceId, sourceGroupId, signature } };
 const adapter = () => createDiandiHistoryAdapter(JSON.stringify(config), { host: "127.0.0.1", production: false })!;
+const lifecycleAdapter = () => createDiandiHistoryAdapter(JSON.stringify({
+  ...config, accounts: [{ ...config.accounts[0], cleanupToken: "synthetic-cleanup-grant" }],
+}), { host: "127.0.0.1", production: false })!;
+
+function signedQuestion(answerFields: string[]) {
+  const historyQuery = { text: "之前那次 0.631 升是什么时候？", timeBasis: "recorded_at", answerFields };
+  const signature = createHmac("sha256", Buffer.from(signingKey, "hex"))
+    .update(JSON.stringify([tenantId, userId, sessionId, feedbackKey, entityId, sourceId, sourceGroupId,
+      historyQuery.text, historyQuery.timeBasis, answerFields])).digest("hex");
+  return { diandiFeedbackKey: feedbackKey, diandiHistory: { entityId, sourceId, sourceGroupId, signature, historyQuery } };
+}
+
+const historicalDrink = {
+  authority_kind: "external_committed", usage: "historical_context_only", selection_reason: "structured",
+  source_refs: [{ source_id: "source-prior", source_version: 1 }],
+  content: { structured: { schema_id: "hydration.beverage", schema_version: 1,
+    data: { value: "631", unit: "ml", beverage_kind: "water" } } },
+  occurred: { time_precision: "second", occurred_from: "2026-11-24T14:30:00-08:00", timezone: "America/Los_Angeles" },
+  recorded_at: "2026-12-10T02:05:24.407Z",
+};
+
+function memoryContext(items: unknown[], gaps: unknown[] = []) {
+  const canonical = JSON.stringify({ purpose: "respond_to_record", items, gaps });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    bundle_id: "bun_query", bundle_kind: "context", bundle_hash: "sha256:" + createHash("sha256").update(canonical).digest("hex"),
+    canonical_injection: canonical, expires_at: new Date(Date.now() + 60_000).toISOString(),
+  })));
+  return canonical;
+}
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -119,6 +148,56 @@ describe("DIANDI-003 trusted history adapter", () => {
   });
 });
 
+describe("signed historical answer fields", () => {
+  it("binds answer fields to the same signature and rejects duplicate or tampered fields", () => {
+    const gate = lifecycleAdapter();
+    const caller = { tenantId, userId };
+    const valid = signedQuestion(["occurred_at"]);
+    expect(() => gate.authorize(caller, session, valid, feedbackKey)).not.toThrow();
+    expect(() => gate.authorize(caller, session, signedQuestion(["occurred_at", "occurred_at"]), feedbackKey)).toThrow();
+    expect(() => gate.authorize(caller, session, { ...valid, diandiHistory: { ...valid.diandiHistory,
+      historyQuery: { ...valid.diandiHistory.historyQuery, answerFields: ["amount_ml"] },
+    } }, feedbackKey)).toThrow();
+  });
+
+  it.each([
+    { name: "no matching evidence", items: [] },
+    { name: "two matching records", items: [historicalDrink, { ...historicalDrink,
+      source_refs: [{ source_id: "source-other", source_version: 1 }] }] },
+    { name: "a budget-truncated result", items: [historicalDrink], gaps: [{ code: "history_budget_limited" }] },
+    { name: "unknown occurrence time with a recorded_at timestamp", items: [{ ...historicalDrink, occurred: undefined }] },
+    { name: "date-only occurrence", items: [{ ...historicalDrink,
+      occurred: { time_precision: "day", occurred_from: "2026-11-24", timezone: "America/Los_Angeles" } }] },
+    { name: "the current source", items: [{ ...historicalDrink, source_refs: [{ source_id: sourceId, source_version: 1 }] }] },
+  ])("abstains without passing $name to the model", async ({ items, gaps }) => {
+    const canonical = memoryContext(items, gaps);
+    const authority = lifecycleAdapter().authorize({ tenantId, userId }, session, signedQuestion(["occurred_at"]), feedbackKey);
+    await expect(authority.prepare(turnId, new AbortController().signal)).resolves.toEqual({
+      bundleId: "bun_query", canonicalInjection: canonical, deterministicReply: "无法确定。",
+    });
+  });
+
+  it("preserves the model path for exactly one valid item with the requested field", async () => {
+    const caller = { tenantId, userId };
+    for (const { fields, item } of [
+      { fields: ["occurred_at", "amount_ml"], item: historicalDrink },
+      { fields: ["amount_ml"], item: { ...historicalDrink, occurred: undefined } },
+    ]) {
+      const canonical = memoryContext([item]);
+      const authority = lifecycleAdapter().authorize(caller, session, signedQuestion(fields), feedbackKey);
+      await expect(authority.prepare(turnId, new AbortController().signal)).resolves.toEqual({
+        bundleId: "bun_query", canonicalInjection: canonical,
+      });
+    }
+  });
+
+  it("fails closed without a lifecycle consumer when the evidence cannot answer", async () => {
+    memoryContext([]);
+    const authority = adapter().authorize({ tenantId, userId }, session, signedQuestion(["occurred_at"]), feedbackKey);
+    await expect(authority.prepare(turnId, new AbortController().signal)).rejects.toThrow("Protected history");
+  });
+});
+
 it("clears a restored host snapshot using the independently acknowledged sequence", async () => {
   const store = new MemorySessionStore();
   vi.spyOn(store, "listProtectedEvidenceSessions").mockResolvedValue({
@@ -131,9 +210,7 @@ it("clears a restored host snapshot using the independently acknowledged sequenc
     changes: [], last_acked_change_seq: 4,
   }));
   vi.stubGlobal("fetch", fetch);
-  const gate = createDiandiHistoryAdapter(JSON.stringify({
-    ...config, accounts: [{ ...config.accounts[0], cleanupToken: "synthetic-cleanup-grant" }],
-  }), { host: "127.0.0.1", production: false })!;
+  const gate = lifecycleAdapter();
   const settle = vi.fn(async () => true);
   const worker = gate.startCleanup(store, settle)!;
   try {

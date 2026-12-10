@@ -26,6 +26,10 @@ type H5Preparation = {
   timeBasis: string;
 };
 type ImportedCurrentSource = { sourceId: string; sourceGroupId: string; scope: string };
+type PreparedHistoryItem = {
+  source_refs: { source_id: string }[];
+  occurred?: { occurred_from?: string; time_precision?: string };
+};
 
 export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: string) {
   const child = spawn(process.execPath, ["--import", "tsx", "apps/agent-runner/src/main.ts"], {
@@ -63,7 +67,8 @@ export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: str
 }
 
 export async function createLifecycleFixture(tenantId: string, host: LifecycleHost,
-  { recovery, viaH5 = false, answerEvaluation = false }: { recovery?: HostRecoveryFixture; viaH5?: boolean; answerEvaluation?: boolean } = {}) {
+  { recovery, viaH5 = false, answerEvaluation = false, answerAbstention = false }:
+  { recovery?: HostRecoveryFixture; viaH5?: boolean; answerEvaluation?: boolean; answerAbstention?: boolean } = {}) {
   const agentId = newId("agt");
   const signingKey = randomBytes(32).toString("hex");
   const readers = { a: randomBytes(24).toString("hex"), b: randomBytes(24).toString("hex") };
@@ -78,6 +83,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
   let restored: (SnapshotReport & { sessionId: string; startedAtMs: number; scrubbedAfterMs?: number }) | undefined;
   let repeatedRestoreAck = false;
   const h5Preparations: H5Preparation[] = [];
+  const preparedHistoryByQuestion = new Map<string, PreparedHistoryItem[]>();
   let h5PreparationBarrier: PromiseWithResolvers<ImportedCurrentSource> | undefined;
   let preparationsAfterImport = 0;
 
@@ -98,9 +104,11 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const bytes = Buffer.concat(chunks);
+      let question: string | undefined;
       if (isH5Prepare) {
         const input = JSON.parse(bytes.toString("utf8"));
-        const preparation = { ownerId: request.headers["x-diandi-expected-owner"], currentInput: input.current_input, timeBasis: input.time_basis };
+        const preparation: H5Preparation = { ownerId: request.headers["x-diandi-expected-owner"], currentInput: input.current_input, timeBasis: input.time_basis };
+        question = preparation.currentInput.text;
         h5Preparations.push(preparation);
         const barrier = h5PreparationBarrier;
         if (barrier) {
@@ -136,7 +144,12 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const result = await fetch(memoryOrigin + path, { method: request.method, headers,
         ...(request.method === "POST" ? { body: bytes } : {}), signal: AbortSignal.timeout(3_000), redirect: "error" });
       if (ack && result.ok) acknowledgments.add(ack[1]!);
-      response.writeHead(result.status, { "content-type": "application/json" }).end(await result.text());
+      const responseBody = await result.text();
+      if (answerAbstention && question && result.ok) {
+        const { items } = JSON.parse(JSON.parse(responseBody).canonical_injection) as { items: PreparedHistoryItem[] };
+        preparedHistoryByQuestion.set(question, items);
+      }
+      response.writeHead(result.status, { "content-type": "application/json" }).end(responseBody);
     } catch (error) {
       // Memory is deliberately stopped during the restart scenario. A failed ordering
       // assertion is evidence failure even if the worker subsequently retries.
@@ -179,6 +192,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
           ...(recovery ? { DIANDI_TEST_D4_HOST: "1" } : {}),
           ...(viaH5 ? { DIANDI_TEST_D7_H5: "1" } : {}),
           ...(answerEvaluation ? { DIANDI_TEST_D8_ANSWERS: "1" } : {}),
+          ...(answerAbstention ? { DIANDI_TEST_D9_ABSTENTION: "1" } : {}),
         },
       });
       const captures = { stdout: "", stderr: "" };
@@ -328,7 +342,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       expect(sources(revokeIndex)).not.toContain(evidence.AC01.sourceId);
       if (viaH5) {
         expect(h5SavedOnly).toBe(true);
-        expect(preparationsAfterImport).toBe(answerEvaluation ? 3 : 2);
+        expect(preparationsAfterImport).toBe((answerEvaluation ? 3 : 2) + (answerAbstention ? 3 : 0));
         expect(h5PreparationBarrier).toBeUndefined();
         const h5 = evidence.DIANDI007;
         expect(h5).toMatchObject({
@@ -339,7 +353,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
         for (const sourceId of sourceIds) expect(sourceId).toMatch(/^[0-9a-f-]{36}$/);
         expect(new Set(sourceIds).size).toBe(sourceIds.length);
         expect(sources(revokeIndex)).toEqual([h5.dateSourceId]);
-        expect(h5Preparations).toHaveLength(vendorReplies.length);
+        expect(h5Preparations).toHaveLength(vendorReplies.length + (answerAbstention ? 3 : 0));
         const unitPrepare = h5Preparations[0];
         const ordinaryPrepare = h5Preparations[ordinaryIndex];
         const datePrepare = h5Preparations[revokeIndex];
@@ -386,6 +400,19 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
           { name: "occurred_at", expected: { date: "2026-11-24", local_time: "14:30", timezone: "America/Los_Angeles" }, messages: messages(0) },
           { name: "amount_ml", expected: { amount_ml: "631" }, messages: messages(1) },
         ] }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+      }
+      if (answerAbstention) {
+        const guarded = evidence.DIANDI009;
+        expect(guarded).toMatchObject({ abstentions: 3, receiptsPreserved: true, erasedAbstentionUnreadable: true });
+        expect(preparedHistoryByQuestion.get(guarded.messages.noEvidence)).toEqual([]);
+        const unknown = preparedHistoryByQuestion.get(guarded.messages.missingOccurrence);
+        expect(unknown).toMatchObject([{ source_refs: [{ source_id: guarded.unknownSource }], occurred: { time_precision: "unknown" } }]);
+        expect(unknown?.[0]?.occurred?.occurred_from).toBeUndefined();
+        const ambiguous = preparedHistoryByQuestion.get(guarded.messages.twoCandidates);
+        expect(ambiguous).toHaveLength(2);
+        expect(ambiguous?.flatMap(row => row.source_refs.map(ref => ref.source_id)).sort()).toEqual([...guarded.ambiguousSources].sort());
+        expect(vendor.requests).toHaveLength(4);
+        console.log("DIANDI-009 observed 0, 1 (unknown occurrence), and 2 authenticated history candidates; abstentions added zero provider requests.");
       }
       expect(acknowledgments.size).toBeGreaterThanOrEqual(2);
       expect(mutedAcknowledgments.size).toBeGreaterThanOrEqual(1);
