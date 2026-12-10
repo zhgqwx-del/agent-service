@@ -79,6 +79,12 @@ import {
   type TenantTelemetryRetainedSourceGraphInputs,
 } from "../tenant-telemetry-retained-source-projection.js";
 import {
+  verifyDiandiNativeInputBody,
+  type DiandiNativeInputClaim,
+  type DiandiNativeInputOutcome,
+  type DiandiNativeInputScope,
+} from "../diandi-native-input.js";
+import {
   CredentialSourceConflictError,
   FenceError,
   IdempotencyMismatchError,
@@ -46589,6 +46595,23 @@ export class MysqlSessionStore implements
         }else await conn.query("INSERT INTO events (session_id, seq, user_id, type, body, emitted_at_ms) VALUES ?",[events.map((e) => [batch.sessionId, e.seq, userId, e.type, json(e), e.emittedAtMs])]);
       }
       if(!this.persistedProviderCaptureSchemaInstalled)for (const it of items ?? []) await upsertItem(conn, it, userId, existingResources.itemIds.has(it.id));
+      if (batch.diandiNativeInput) {
+        const plan = batch.diandiNativeInput;
+        const item = items?.find(candidate => candidate.id === plan.itemId);
+        if (!item || existingResources.itemIds.has(plan.itemId) || plan.sessionId !== batch.sessionId
+          || plan.tenantId !== tenantId || plan.ownerId !== userId || batch.lifecycle || delegatedProjection
+          || turn?.id !== item.turnId || !verifyDiandiNativeInputBody(plan, item)) {
+          throw new Error("Native input journal requires the new session-owned user item");
+        }
+        await conn.execute(
+          `INSERT INTO diandi_native_input_journal
+             (item_id, session_id, tenant_id, owner_id, entity_id, source_system_id, source_id, source_group_id,
+              idempotency_key, payload_sha256, created_at_ms, available_at_ms)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [plan.itemId, plan.sessionId, tenantId, userId, plan.entityId, plan.sourceSystemId, plan.sourceId,
+            plan.sourceGroupId, plan.idempotencyKey, plan.payloadSha256, plan.createdAtMs, plan.createdAtMs],
+        );
+      }
       for (const blobId of blobsToReady) {
         const binding = bindings.find((candidate) => candidate.blobId === blobId)!;
         const [updated] = await conn.query<mysql.ResultSetHeader>(
@@ -47076,6 +47099,65 @@ export class MysqlSessionStore implements
       return opts.newestFirst ? items.reverse() : items;
     });
   }
+  async verifyDiandiNativeInputJournal(): Promise<void> {
+    await this.pool.query(`SELECT item_id, session_id, tenant_id, owner_id, entity_id, source_system_id, source_id,
+      source_group_id, idempotency_key, payload_sha256, created_at_ms, available_at_ms, state, attempts, memory_operation_id
+      FROM diandi_native_input_journal LIMIT 0`);
+    const [foreignKeys] = await this.pool.query<Row[]>(`SELECT key_column.CONSTRAINT_NAME
+      FROM information_schema.KEY_COLUMN_USAGE key_column
+      JOIN information_schema.REFERENTIAL_CONSTRAINTS foreign_key
+        ON foreign_key.CONSTRAINT_SCHEMA=key_column.CONSTRAINT_SCHEMA
+       AND foreign_key.CONSTRAINT_NAME=key_column.CONSTRAINT_NAME
+       AND foreign_key.TABLE_NAME=key_column.TABLE_NAME
+      WHERE key_column.TABLE_SCHEMA=DATABASE() AND key_column.TABLE_NAME='diandi_native_input_journal'
+        AND key_column.COLUMN_NAME='item_id' AND key_column.REFERENCED_TABLE_SCHEMA=DATABASE()
+        AND key_column.REFERENCED_TABLE_NAME='items' AND key_column.REFERENCED_COLUMN_NAME='item_id'
+        AND foreign_key.DELETE_RULE='CASCADE'`);
+    if (foreignKeys.length !== 1) throw new Error("Native input journal requires an item deletion cascade");
+  }
+
+  async claimDiandiNativeInput(scope: DiandiNativeInputScope, nowMs: number): Promise<DiandiNativeInputClaim | undefined> {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query<Row[]>(`SELECT item_id, session_id, entity_id, source_id, source_group_id,
+        idempotency_key, payload_sha256, created_at_ms, attempts
+        FROM diandi_native_input_journal
+        WHERE tenant_id=? AND owner_id=? AND source_system_id=? AND state='pending' AND available_at_ms<=?
+        ORDER BY available_at_ms,item_id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      [scope.tenantId, scope.ownerId, scope.sourceSystemId, nowMs]);
+      const row = rows[0];
+      let claim: DiandiNativeInputClaim | undefined;
+      if (row) {
+        const attempts = Number(row.attempts) + 1;
+        // A crash leaves a durable retry time. An acknowledgement can only settle its own attempt.
+        const availableAtMs = nowMs + Math.min(30_000, 5_000 + (attempts - 1) * 1_000);
+        await conn.execute(`UPDATE diandi_native_input_journal SET attempts=?, available_at_ms=? WHERE item_id=?`,
+          [attempts, availableAtMs, row.item_id]);
+        claim = {
+          ...scope, itemId: String(row.item_id), sessionId: String(row.session_id), entityId: String(row.entity_id),
+          sourceId: String(row.source_id), sourceGroupId: String(row.source_group_id),
+          idempotencyKey: String(row.idempotency_key), payloadSha256: String(row.payload_sha256),
+          createdAtMs: Number(row.created_at_ms), attempts,
+        };
+      }
+      await conn.commit();
+      return claim;
+    } catch (error) {
+      await conn.rollback().catch(() => {});
+      throw error;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async settleDiandiNativeInput(claim: DiandiNativeInputClaim, outcome: DiandiNativeInputOutcome): Promise<void> {
+    await this.pool.execute(`UPDATE diandi_native_input_journal SET state=?, memory_operation_id=?
+      WHERE item_id=? AND tenant_id=? AND owner_id=? AND source_system_id=? AND state='pending' AND attempts=?`,
+    [outcome.state, outcome.state === "applied" ? outcome.operationId : null,
+      claim.itemId, claim.tenantId, claim.ownerId, claim.sourceSystemId, claim.attempts]);
+  }
+
   async getItem(sessionId: string, itemId: string) {
     return this.withConsistentRead(async (conn) => {
       const [rows] = await conn.query<Row[]>(

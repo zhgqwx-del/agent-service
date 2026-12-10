@@ -125,6 +125,7 @@ import { reconcileBlobStorageControlForRuntime } from "./blob-storage-control.js
 import { assertBlobStorageMigrationRuntimeReady } from "./blob-storage-migration-gate.js";
 import { loadConfig } from "./config.js";
 import { createDiandiHistoryAdapter } from "./diandi-history.js";
+import { createDiandiNativeInputAdapter } from "./diandi-native-input.js";
 import { isDirectCliEntrypoint } from "./cli-entrypoint.js";
 import { RouterErasureSessionExecutor } from "./erasure-executor.js";
 import { RouterPurgePolicyEvaluationGate } from "./purge-policy-evaluation-gate.js";
@@ -276,6 +277,9 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   const cfg = loadConfig(env);
   const diandiHistory = createDiandiHistoryAdapter(cfg.RUNNER_DIANDI_HISTORY_JSON,
     { host: cfg.RUNNER_HOST, production: cfg.NODE_ENV === "production" });
+  const diandiNativeInput = createDiandiNativeInputAdapter(cfg.RUNNER_DIANDI_NATIVE_INPUT_JSON,
+    { host: cfg.RUNNER_HOST, production: cfg.NODE_ENV === "production",
+      mysqlUrl: cfg.STORE === "mysql" ? cfg.MYSQL_URL : undefined });
   if (diandiHistory && (cfg.DATA_EXPORT_REQUESTS_ENABLED || cfg.DATA_EXPORT_WORKER_ENABLED)) {
     throw new Error("Protected history preview requires user-data export requests and worker to be disabled");
   }
@@ -375,6 +379,14 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
       },
     );
 
+  const diandiNativeInputStore = diandiNativeInput && store instanceof MysqlSessionStore ? store : undefined;
+  if (diandiNativeInputStore) {
+    try { await diandiNativeInputStore.verifyDiandiNativeInputJournal(); }
+    catch {
+      await store.close().catch(() => {});
+      throw new Error("Native input preview requires explicit local journal preparation");
+    }
+  }
   let tenantRestoreJournalWorker: TenantRestoreJournalPublicationWorker | undefined;
   let tenantRestoreJournalGate: RouterTenantRestoreJournalGate | undefined;
   let tenantRestoreJournalPreflight: TenantRestoreJournalPreflightSummary | undefined;
@@ -384,6 +396,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   let providerTenantTelemetry: TenantTelemetryApplicationDualWrite | undefined;
   let tenantTelemetryRetryTimer: ReturnType<typeof setInterval> | undefined;
   let diandiHistoryCleanup: ReturnType<NonNullable<typeof diandiHistory>["startCleanup"]>;
+  let diandiNativeInputWorker: ReturnType<NonNullable<typeof diandiNativeInput>["start"]> | undefined;
   let ordinarySessionDeleteGraceRecovery: OrdinarySessionDeleteGraceRecovery | undefined;
   let ordinarySessionUsageRetentionWorker: OrdinarySessionUsageRetentionWorker | undefined;
   let skills: StaticSkillSource | undefined;
@@ -1040,6 +1053,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   const host = new SessionHost({
     store, erasureStore: store, lease, bus, providers, tools, mcp, registeredMcp: mcpRegistry, skills, hooks, tenantWebhooks: tenantHooks, blobs, tenantRuntime,
     lifecycleHooks, authorizeRuntimeExtensions, turnEvidence: diandiHistory,
+    planDiandiNativeInput: diandiNativeInput?.plan,
     subagents: cfg.subagents,
     logger: runnerRuntimeLogger,
     onOwnershipLost: () => emitRunnerTelemetryEvent("runner.runtime.ownership_lost"),
@@ -1458,6 +1472,11 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
     (principal, sessionId, turnId, signal) => host.settleProtectedEvidenceCleanup(principal, sessionId, turnId, signal),
     () => runnerRuntimeLogger.warn("protected evidence cleanup will retry"));
 
+  if (diandiNativeInputStore) {
+    diandiNativeInputWorker = diandiNativeInput?.start(diandiNativeInputStore,
+      () => runnerRuntimeLogger.warn("native input journal will retry"));
+  }
+
   let shutdownPromise: Promise<void> | undefined;
   let signalObserved = false;
   const shutdown = (): Promise<void> => {
@@ -1484,7 +1503,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
           () => tenantPurgePlanWorker?.stop(), () => tenantPurgeExecutionWorker?.stop(),
           () => tenantDatabasePurgeWorker?.stop(), () => ordinarySessionDeleteGraceRecovery?.stop(),
           () => ordinarySessionUsageRetentionWorker?.stop(), () => tenantRedisPurgeWorker?.stop(),
-          () => diandiHistoryCleanup?.stop(),
+          () => diandiHistoryCleanup?.stop(), () => diandiNativeInputWorker?.stop(),
         ]);
         // The public bounded drain retains its existing 30s grace + 10s abort observation contract.
         await failures.stage([() => host.drain(30_000)]);
@@ -1613,7 +1632,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   };
   } catch (error) {
     if (providerPool) hooksInitializationFailed = true;
-    await Promise.allSettled([hooks?.close(), providerQuota?.close(), providerPool?.close(), lifecycleHooks?.close(), closeMcpRegistry(), closeTenantHooks(), diandiHistoryCleanup?.stop()]);
+    await Promise.allSettled([hooks?.close(), providerQuota?.close(), providerPool?.close(), lifecycleHooks?.close(), closeMcpRegistry(), closeTenantHooks(), diandiHistoryCleanup?.stop(), diandiNativeInputWorker?.stop()]);
     // A new protected hook-key/config failure can happen after store/lease/bus creation,
     // before any listener or later runtime worker exists. Do not leave these owned pools open
     // when an embedding caller catches startup failure instead of exiting the OS process.

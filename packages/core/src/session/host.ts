@@ -203,6 +203,7 @@ export interface SessionHostDeps {
   hooks?: ToolHookService;
   lifecycleHooks?: LifecycleHookService;
   turnEvidence?: TurnEvidenceGate;
+  planDiandiNativeInput?: (principal: Principal, session: Session, item: Item) => CommitBatch["diandiNativeInput"];
   /** Fresh whole-configured-fleet proof at actual extension/provider admission, never a cached capability. */
   authorizeRuntimeExtensions?: (signal: AbortSignal) => Promise<void>;
   subagents?: { enabled: boolean; maxDepth: number; maxConcurrent: number; maxTasks: number };
@@ -2833,8 +2834,11 @@ export class SessionHost {
       runtimeLease?.assertOpen();
       leaseGuard.assertOwned();
       if (evidenceAuthority?.register) await leaseGuard.wait(evidenceAuthority.register(state.abort.signal));
+      const diandiNativeInput = !delegated && !evidenceAuthority && !isEvidenceLifecycleSession(session)
+        ? this.deps.planDiandiNativeInput?.(principal, session, userItem) : undefined;
       const firstBatch = {
         turn,
+        ...(diandiNativeInput ? { diandiNativeInput } : {}),
         items: [...(catalogNotice ? [catalogNotice] : []), userItem],
         blobBindings: this.inputBlobBindings(req.input, userItem.id),
         idempotency: opts.idempotencyKey ? {

@@ -28785,6 +28785,7 @@ export class MemorySessionStore implements SessionStore, LifecycleOutboxStore, B
     const captureContext = this.persistedProviderCaptureCommitContexts.get(batch);
     const webhookContext = this.tenantWebhookCommitContexts.get(batch);
     assertPureFenceClaim(batch);
+    if (batch.diandiNativeInput) throw new Error("Native input preview requires the MySQL session store.");
     assertTombstoneEvent(batch);
     assertCommitResourceOwnership(batch);
     assertBlobBindingsMatch(batch.items, batch.blobBindings);

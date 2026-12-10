@@ -20,6 +20,7 @@ import type { SkillRegistryStore } from "./skills.js";
 import type { McpRegistryStore } from "./mcp-registry.js";
 import type { TenantWebhookStore } from "./tenant-webhooks.js";
 import type { SubagentStore } from "./subagents.js";
+import type { DiandiNativeInputPlan } from "./diandi-native-input.js";
 
 export interface ApiKeyRecord {
   keyId: string;
@@ -315,6 +316,8 @@ export interface CommitBatch {
   usageEntries?: UsageLedgerWrite[];
   /** A completed receipt committed atomically with the first durable write for an idempotent request. */
   idempotency?: IdempotencyReceiptInput;
+  /** Local native chat preview. The original item and its first-write plan share one transaction. */
+  diandiNativeInput?: DiandiNativeInputPlan;
   sessionPatch?: Partial<Pick<Session, "status" | "title" | "usage" | "contextEpoch" | "metadata" | "autoApprovedTools" | "lastCompactionSeq">>;
 }
 
@@ -338,6 +341,7 @@ export function assertPureFenceClaim(batch: CommitBatch): void {
     || batch.approvals?.length
     || batch.usageEntries?.length
     || batch.idempotency
+    || batch.diandiNativeInput
     || batch.sessionPatch
   ) {
     throw new Error("fenceClaim must be a pure fence-only commit");

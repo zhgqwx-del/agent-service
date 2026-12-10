@@ -64,6 +64,11 @@ export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: str
         if (forced) throw new Error("The isolated runner process missed its graceful stop deadline");
       } finally { clearTimeout(timer); }
     },
+    async crash() {
+      if (!child.kill("SIGKILL")) throw new Error("The owned runner could not be killed");
+      await closed;
+      if (child.signalCode !== "SIGKILL") throw new Error("The owned runner did not exit by SIGKILL");
+    },
   };
 }
 

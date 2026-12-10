@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { Server as HttpServer } from "node:http";
 import { createConnection as createSocket, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,6 +18,7 @@ import { verifyDiandi002, verifyDiandiH5 } from "./fixtures/diandi-002.js";
 import { createHistoryFixture } from "./fixtures/diandi-003.js";
 import { createLifecycleFixture, startLifecycleRunnerProcess, weightReviewReply } from "./fixtures/diandi-004.js";
 import { makeHydrationHostBackup } from "./fixtures/diandi-005.js";
+import { createNativeChatFixture, type NativeChatHost } from "./fixtures/diandi-011.js";
 import { createSourceAuthorityExecutor } from "./fixtures/mysql-authority.js";
 import { startRouter } from "../../agent-router/src/main.js";
 import { startRunner } from "../src/main.js";
@@ -84,13 +85,14 @@ const diandi007 = process.env.AGENT_SERVICE_DIANDI_007 === "1";
 const diandi008 = process.env.AGENT_SERVICE_DIANDI_008 === "1";
 const diandi009 = process.env.AGENT_SERVICE_DIANDI_009 === "1";
 const diandi010 = process.env.AGENT_SERVICE_DIANDI_010 === "1";
+const diandi011 = process.env.AGENT_SERVICE_DIANDI_011 === "1";
 const lifecycle = diandi004 || diandi005 || diandi007 || diandi008 || diandi009 || diandi010;
 const suite = process.env.AGENT_SERVICE_INTEGRATION ? describe : describe.skip;
 function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
   it(name, async context => {
     const base = fixtureBases(), suffix = randomBytes(12).toString("hex");
     const database = `agent_service_record_test_${suffix}`, prefix = `record_reference_test_${suffix}`, mysqlUrl = at(base.sql, database);
-    const owner = diandi002 || diandi003 || lifecycle ? { tenantId: "fixture-tenant", userId: "owner-a" }
+    const owner = diandi002 || diandi003 || lifecycle || diandi011 ? { tenantId: "fixture-tenant", userId: "owner-a" }
       : { tenantId: "record-reference-tenant", userId: "alice" };
     const key = `record-reference-${randomBytes(24).toString("hex")}`, providerKey = "record-reference-fake-key";
     const internalToken = randomBytes(32).toString("hex"), master = randomBytes(32).toString("hex");
@@ -109,6 +111,8 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
     let runner: Awaited<ReturnType<typeof startRunner>> | undefined, router: Awaited<ReturnType<typeof startRouter>> | undefined;
     let runnerProcess: ReturnType<typeof startLifecycleRunnerProcess> | undefined;
     let history: Awaited<ReturnType<typeof createHistoryFixture | typeof createLifecycleFixture>> | undefined;
+    let nativeChat: Awaited<ReturnType<typeof createNativeChatFixture>> | undefined;
+    let nativeEnabled = false;
     let scratch: string | undefined, serverUuid = "";
     const sessions = new Set<string>();
     let createAttempted = false, created = false, redisOwned = false, runtimeReleased = false, passed = false;
@@ -144,6 +148,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
       if (runnerProcess) await clean(() => runnerProcess!.stop());
       await clean(() => vendor.stop());
       if (history) await clean(() => history!.close());
+      if (nativeChat) await clean(() => nativeChat!.close());
       for (const name of signals) for (const listener of routerListeners.get(name) ?? []) process.off(name, listener);
       if (router) expect((router.server as HttpServer).listening).toBe(false);
       if (runner) expect((runner.server as HttpServer).listening).toBe(false);
@@ -171,7 +176,15 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
       check(); createAttempted = true;
       await admin.query({ sql: `CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4`, timeout: 5_000 }); created = true;
       runtime = await prepareMysqlRuntimeFixture(witness, {
-        schemaExecutor: options => MysqlSessionStore.runSchemaOperation(options),
+        async schemaExecutor(options) {
+          await MysqlSessionStore.runSchemaOperation(options);
+          if (diandi011 && options.operation === "migrate") {
+            const sql = await readFile(new URL("../../../tools/diandi-native-input-journal.sql", import.meta.url), "utf8");
+            const qualified = sql.replace("EXISTS diandi_native_input_journal", `EXISTS \`${database}\`.diandi_native_input_journal`)
+              .replace("REFERENCES items(", `REFERENCES \`${database}\`.items(`);
+            await admin!.query({ sql: qualified, timeout: 5_000 });
+          }
+        },
         authorityExecutor: createSourceAuthorityExecutor(),
       });
       check();
@@ -187,39 +200,69 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
         REDIS_NAMESPACE_ID: `record_reference_${suffix}`, BLOB_STORE: "filesystem", BLOB_FILESYSTEM_SINGLE_RUNNER: "1",
         BLOB_DIR: join(scratch!, "blobs"), LEASE_TTL_MS: "10000", LEASE_HOLD_MS: "20", SSE_HEARTBEAT_MS: "60000",
         ...(history ? { RUNNER_DIANDI_HISTORY_JSON: history.config } : {}),
+        ...(nativeEnabled ? { RUNNER_DIANDI_NATIVE_INPUT_JSON: nativeChat!.config } : {}),
       });
       const startBoundRunner = () => start(() => startRunner(runnerEnvironment()), value => { runner = value; });
+      async function stopRunner() {
+        check();
+        if (runnerProcess) {
+          await runnerProcess.stop();
+          runnerProcess = undefined;
+          return;
+        }
+        if (!runner) throw new Error("No owned runner to stop");
+        const server = runner.server as HttpServer;
+        const closed = server.listening ? new Promise<void>(resolve => server.once("close", resolve)) : Promise.resolve();
+        await runner.close();
+        await closed;
+        expect(server.listening).toBe(false);
+        runner = undefined;
+      }
+      async function restartRunner() {
+        check();
+        if (runner || runnerProcess) throw new Error("The owned runner is still running");
+        const address = `http://127.0.0.1:${port}`;
+        runnerProcess = startLifecycleRunnerProcess(runnerEnvironment(), address);
+        await runnerProcess.ready(signal);
+        const deadline = Date.now() + 6_000;
+        while (Date.now() < deadline) {
+          if (router?.registry.list().some(target => target.url === address && target.healthy)) return;
+          await delay(50, undefined, { signal });
+        }
+        throw new Error("Router did not recover the restarted runner");
+      }
+      if (diandi011) {
+        nativeChat = await createNativeChatFixture(owner, {
+          stop: stopRunner,
+          restart: restartRunner,
+          async crash() {
+            check();
+            if (!runnerProcess) throw new Error("The native chat runtime must have an owned child process to crash");
+            await runnerProcess.crash();
+            runnerProcess = undefined;
+          },
+          async inspect(sessionId) {
+            const [rows] = await admin!.query<RowDataPacket[]>(`SELECT body FROM \`${database}\`.items WHERE session_id=?`, [sessionId]);
+            type Journal = Awaited<ReturnType<NativeChatHost["inspect"]>>["journal"];
+            const [journal] = await admin!.query<(RowDataPacket & Journal[number])[]>(`SELECT item_id,session_id,tenant_id,owner_id,
+              source_system_id,source_id,source_group_id,idempotency_key,payload_sha256,state,attempts,memory_operation_id
+              FROM \`${database}\`.diandi_native_input_journal WHERE session_id=?`, [sessionId]);
+            return { items: rows.map(row => row.body), journal };
+          },
+          async rejectJournalInsert(work) {
+            const trigger = `\`${database}\`.diandi_fixture_reject_native_insert`;
+            await admin!.query({ sql: `CREATE TRIGGER ${trigger} BEFORE INSERT ON \`${database}\`.diandi_native_input_journal
+              FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='DIANDI fixture rejected native journal insert'`, timeout: 5_000 });
+            try { await work(); }
+            finally { await admin!.query({ sql: `DROP TRIGGER ${trigger}`, timeout: 5_000 }); }
+          },
+        });
+      }
       if (lifecycle) {
         const backup = diandi005 ? makeHydrationHostBackup(base.sql, database, scratch) : undefined;
         history = await createLifecycleFixture(owner.tenantId, {
-          async stop() {
-            check();
-            if (runnerProcess) {
-              await runnerProcess.stop();
-              runnerProcess = undefined;
-              return;
-            }
-            if (!runner) throw new Error("No owned runner to stop");
-            const server = runner.server as HttpServer;
-            const closed = server.listening ? new Promise<void>(resolve => server.once("close", resolve)) : Promise.resolve();
-            await runner.close();
-            await closed;
-            expect(server.listening).toBe(false);
-            runner = undefined;
-          },
-          async restart() {
-            check();
-            if (runner || runnerProcess) throw new Error("The owned runner is still running");
-            const address = `http://127.0.0.1:${port}`;
-            runnerProcess = startLifecycleRunnerProcess(runnerEnvironment(), address);
-            await runnerProcess.ready(signal);
-            const deadline = Date.now() + 6_000;
-            while (Date.now() < deadline) {
-              if (router?.registry.list().some(target => target.url === address && target.healthy)) return;
-              await delay(50, undefined, { signal });
-            }
-            throw new Error("Router did not recover the restarted runner");
-          },
+          stop: stopRunner,
+          restart: restartRunner,
           async inspectCleanup(sessionId) {
             const [sessions] = await admin!.query<RowDataPacket[]>(`SELECT user_id,metadata FROM \`${database}\`.sessions
               WHERE session_id=? AND tenant_id=?`, [sessionId, owner.tenantId]);
@@ -286,8 +329,9 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
         model: { provider: "deepseek", model: "deepseek-chat" }, tools: [], approvalPolicy: "never",
         limits: { maxSteps: 4, maxToolCalls: 1, maxWallClockMs: 30000, maxOutputTokensPerStep: 512 } };
       let agent;
-      if (history) {
-        agent = AgentDefinition.parse({ ...definition, id: history.agentId, tenantId: owner.tenantId, version: 1, createdAtMs: Date.now() });
+      const pinnedAgentId = history?.agentId ?? nativeChat?.agentId;
+      if (pinnedAgentId) {
+        agent = AgentDefinition.parse({ ...definition, id: pinnedAgentId, tenantId: owner.tenantId, version: 1, createdAtMs: Date.now() });
         await runner!.store.createAgent(agent);
       } else {
         const createdAgent = await fetch(`${routerUrl}/v1/agents`, { method: "POST", signal,
@@ -310,6 +354,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
         },
       };
       if (history) await history.verify(fixture);
+      else if (nativeChat) await nativeChat.verify(fixture, () => { nativeEnabled = true; });
       else if (exercise) await exercise(fixture);
       else throw new Error("Record runtime test has no scenario");
       expect(await ownedKeys(redis, prefix)).not.toEqual([]);
@@ -363,6 +408,10 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
 
 // The synthetic App runs through the same real router and runner listeners as DIANDI.
 suite("record assistant reference through real router/Pi/MySQL/Redis", () => {
+  if (diandi011) {
+    recordRuntimeTest("DIANDI-011 native input journal resumes two delivery failures through real Memory HTTP", undefined, 160_000);
+    return;
+  }
   if (diandi010) {
     recordRuntimeTest("DIANDI-010 confirmed weight correction, authorized current review and revoked feedback", undefined, 160_000);
     return;
