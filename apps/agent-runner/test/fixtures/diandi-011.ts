@@ -8,6 +8,7 @@ import { expect, vi } from "vitest";
 import type { RecordRuntimeFixture } from "./record-feedback-vertical.js";
 import type { makeNativeHostBackup } from "./diandi-012.js";
 import { verifyNativeDerivation } from "./diandi-013.js";
+import { verifyNativeCorrectionRecovery } from "./diandi-015.js";
 
 type NativeJournalRow = {
   item_id: string; session_id: string; tenant_id: string; owner_id: string; source_system_id: string;
@@ -18,21 +19,23 @@ type NativeJournalRow = {
 export type NativeChatHost = {
   stop(): Promise<void>;
   restart(): Promise<void>;
+  restartForRecovery?(checkpoint: string): Promise<void>;
   crash(): Promise<void>;
   inspect(sessionId: string): Promise<{ items: unknown[]; journal: NativeJournalRow[] }>;
   rejectJournalInsert(work: () => Promise<void>): Promise<void>;
 };
 
 type Receipt = { status: string; operation_id: string; source_id: string; source_version: number };
-type Delivery = { key: string; bytes: string; document: Record<string, unknown>; receipt?: Receipt };
-type MemoryCheckpoint = { kind: string; url?: string; snapshot?: { bytes: number; sha256: string; files: number } };
+export type NativeChatDelivery = { key: string; bytes: string; document: Record<string, unknown>; receipt?: Receipt };
+type Delivery = NativeChatDelivery;
+type MemoryCheckpoint = { kind: string; url?: string; nativeCheckpoint?: string; snapshot?: { bytes: number; sha256: string; files: number } };
 type RestoreScope = {
   kind: "deleted" | "access_revoked"; sessionId: string; liveText: string; pendingText: string;
   applied: Delivery; pending: Delivery; pendingItemId: string;
 };
 
 export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner"], host: NativeChatHost,
-  backup?: ReturnType<typeof makeNativeHostBackup>, derivation = false) {
+  backup?: ReturnType<typeof makeNativeHostBackup>, derivation = false, correctionRecovery = false) {
   const native = { agentId: newId("agt"), sourceSystemId: "diandi-agent-native", token: randomBytes(24).toString("hex"),
     reader: randomBytes(24).toString("hex"), controlToken: randomBytes(24).toString("hex"),
     ...(derivation ? { evidenceToken: randomBytes(24).toString("hex") } : {}) };
@@ -40,6 +43,7 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
   let mode: "offline" | "drop-ack" | "holding" | "healthy" = "offline";
   const attempts: Delivery[] = [];
   const forwarded: Delivery[] = [];
+  const recovered: Delivery[] = [];
   const held = new Set<string>();
   let controlUnavailable = false;
   const controlResponses: Array<{ status: number; errorCode?: string }> = [];
@@ -55,8 +59,21 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
       release.resolve();
     } };
   };
+  let heldRecovery: { captured(delivery: Delivery): void; released: Promise<void> } | undefined;
+  const holdNextRecovery = () => {
+    if (heldRecovery) throw new Error("A native recovery request is already held");
+    const captured = Promise.withResolvers<Delivery>();
+    const release = Promise.withResolvers<void>();
+    const hold = { captured: captured.resolve, released: release.promise };
+    heldRecovery = hold;
+    return { captured: captured.promise, release() {
+      if (heldRecovery === hold) heldRecovery = undefined;
+      release.resolve();
+    } };
+  };
   const paths = ["/v1/sources:upsert", "/v1/native-chat:check", "/v1/native-chat:control", "/v1/native-chat:deleted"];
   if (derivation) paths.push("/v1/native-chat:evidence");
+  if (correctionRecovery) paths.push("/v1/native-chat:recovery-next");
   let memoryUrl: string | undefined;
   let relayError: unknown;
   const relay = createServer(async (request, response) => {
@@ -75,25 +92,35 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
       const bytes = Buffer.concat(chunks).toString("utf8");
       const parsed = JSON.parse(bytes) as Record<string, unknown>;
       const key = request.headers["idempotency-key"];
+      const checkpoint = request.headers["x-diandi-recovery-checkpoint"];
       const dispatch = path === "/v1/sources:upsert";
+      const recovery = typeof checkpoint === "string";
+      if (recovery) expect(correctionRecovery && /^[0-9a-f]{64}$/.test(checkpoint)).toBe(true);
       if (dispatch) expect(typeof key === "string" && key.length > 0).toBe(true);
       const attempt = { key: key as string, bytes, document: parsed };
-      if (dispatch) attempts.push(attempt);
+      if (dispatch && !recovery) attempts.push(attempt);
       if (path === "/v1/native-chat:control" && controlUnavailable) {
         controlResponses.push({ status: 503, errorCode: "FIXTURE_CONTROL_UNAVAILABLE" });
         response.writeHead(503, { "content-type": "application/json" }).end('{"error":{"code":"FIXTURE_CONTROL_UNAVAILABLE"}}');
         return;
       }
-      if (dispatch && (mode === "offline" || mode === "holding" || held.has((parsed.content as { text: string }).text))) {
+      if (dispatch && !recovery && (mode === "offline" || mode === "holding" || held.has((parsed.content as { text: string }).text))) {
         response.writeHead(503, { "content-type": "application/json" }).end('{"error":{"code":"FIXTURE_UNREACHABLE"}}');
         return;
       }
-      const drop = dispatch && mode === "drop-ack";
+      const drop = dispatch && !recovery && mode === "drop-ack";
       if (drop) mode = "holding";
+      if (dispatch && recovery && heldRecovery) {
+        const hold = heldRecovery;
+        heldRecovery = undefined;
+        hold.captured(attempt);
+        await hold.released;
+      }
       if (!memoryUrl) throw new Error("The native Memory fixture has not published its loopback address");
       const upstream = await fetch(`${memoryUrl}${path}`, { method: "POST", headers: {
         authorization: `Bearer ${token}`, "content-type": "application/json",
         ...(typeof key === "string" ? { "idempotency-key": key } : {}),
+        ...(recovery ? { "x-diandi-recovery-checkpoint": checkpoint } : {}),
         "x-diandi-expected-tenant": owner.tenantId, "x-diandi-expected-owner": owner.userId,
       }, body: bytes, signal: AbortSignal.timeout(4_000) });
       const reply = await upstream.text();
@@ -113,7 +140,7 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
         Receipt & { request_id: string; server_time: string };
       expect(receipt).toMatchObject({ status: "applied", source_id: attempt.document.source_id, source_version: 1,
         operation_id: expect.any(String) });
-      forwarded.push({ ...attempt, receipt });
+      (recovery ? recovered : forwarded).push({ ...attempt, receipt });
       if (drop) response.destroy();
       else response.writeHead(200, { "content-type": "application/json" }).end(reply);
     } catch (error) {
@@ -140,7 +167,7 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
       const { connection, vendor } = scope;
       const databaseUrl = process.env.RECORD_TEST_DATABASE_URL;
       if (!databaseUrl) throw new Error("Expected an isolated local PostgreSQL fixture");
-      const scenario = derivation ? "diandi-013" : backup ? "diandi-012" : "diandi-011";
+      const scenario = correctionRecovery ? "diandi-015" : derivation ? "diandi-013" : backup ? "diandi-012" : "diandi-011";
       const child = fork(new URL(`../../../../../mem-you-service/apps/record-service/test/${scenario}.ts`, import.meta.url), [], {
         silent: true, execArgv: [], env: { RECORD_TEST_DATABASE_URL: databaseUrl, DIANDI_TEST_NATIVE_JSON: JSON.stringify(native),
           ...(process.env.D4_POSTGRES_BIN ? { D4_POSTGRES_BIN: process.env.D4_POSTGRES_BIN } : {}) },
@@ -166,7 +193,7 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
         const message = checkpoints.shift()!;
         expect(message.kind).toBe(kind);
         return message;
-      }, { timeout: 32_000 });
+      }, { timeout: correctionRecovery ? 55_000 : 32_000 });
 
       const request = async (path: string, ownerId: string, body?: object, key?: string, method = body ? "POST" : "GET") => {
         const response = await fetch(connection.baseUrl + path, { method,
@@ -334,6 +361,17 @@ export async function createNativeChatFixture(owner: RecordRuntimeFixture["owner
       try {
         const { url } = await checkpoint("ready");
         pointToMemory(url);
+
+        if (correctionRecovery) {
+          await verifyNativeCorrectionRecovery({
+            host, scope, enable, request, chat, check, attempts, forwarded, recovered,
+            setMode: value => { mode = value; }, setInputHeld: (value, state) => { if (state) held.add(value); else held.delete(value); },
+            send: message => { child.send(message); }, checkpoint, pointToMemory, holdNextRecovery,
+          });
+          expect(await closed, diagnostic).toBe(0);
+          verified = true;
+          return;
+        }
 
         if (derivation) {
           await verifyNativeDerivation({

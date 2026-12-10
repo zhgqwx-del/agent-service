@@ -153,6 +153,58 @@ describe("local native input journal adapter", () => {
     expect(verifyDiandiNativeInputBody(plan, { ...item, content: [{ type: "text", text: "变更" }] })).toBeUndefined();
   });
 
+  it("uses Memory's scoped replay order and rechecks progress after a lost source response", async () => {
+    const gate = createDiandiNativeInputAdapter(JSON.stringify({ ...config, accounts: [
+      { ownerId: "other", entityId: "other-entity", token: "other-writer", controlToken: "other-controller" },
+      ...config.accounts,
+    ] }), runtime)!;
+    const plan = gate.plan(principal, session, item)!;
+    const checkpoint = "a".repeat(64);
+    const store = {
+      readDiandiNativeInputRecoveryPlan: vi.fn().mockResolvedValue(plan),
+      getSession: vi.fn().mockResolvedValue(session), getItem: vi.fn().mockResolvedValue(item),
+    };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ status: "waiting" }))
+      .mockResolvedValueOnce(Response.json({ status: "replay", source_id: plan.sourceId, conversation_id: session.id, item_id: item.id }))
+      .mockRejectedValueOnce(new TypeError("connection lost"))
+      .mockResolvedValueOnce(Response.json({ status: "done" }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(gate.recover(store, checkpoint)).resolves.toBeUndefined();
+    expect(store.readDiandiNativeInputRecoveryPlan).toHaveBeenCalledTimes(1);
+    expect(store.readDiandiNativeInputRecoveryPlan).toHaveBeenCalledWith({
+      tenantId, ownerId, sourceSystemId: config.sourceSystemId,
+    }, plan.sourceId);
+    expect(fetch).toHaveBeenNthCalledWith(3, new URL("/v1/sources:upsert", config.origin), expect.objectContaining({
+      body: verifyDiandiNativeInputBody(plan, item),
+      headers: expect.objectContaining({ "idempotency-key": plan.idempotencyKey,
+        "x-diandi-recovery-checkpoint": checkpoint, "x-diandi-expected-owner": ownerId }),
+    }));
+    expect(fetch.mock.calls.map(([url]) => (url as URL).pathname)).toEqual([
+      "/v1/native-chat:recovery-next", "/v1/native-chat:recovery-next", "/v1/sources:upsert", "/v1/native-chat:recovery-next",
+    ]);
+  });
+
+  it.each([
+    { otherOwner: true, itemReads: 0 },
+    { otherOwner: false, itemReads: 1 },
+  ])("withholds recovery content when the stored scope or original bytes cannot be verified ($otherOwner)", async ({ otherOwner, itemReads }) => {
+    const gate = adapter();
+    const plan = gate.plan(principal, session, item)!;
+    const store = {
+      readDiandiNativeInputRecoveryPlan: vi.fn().mockResolvedValue(otherOwner ? { ...plan, ownerId: "other" } : plan),
+      getSession: vi.fn().mockResolvedValue(session),
+      getItem: vi.fn().mockResolvedValue({ ...item, content: [{ type: "text", text: "changed" }] }),
+    };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({
+      status: "replay", source_id: plan.sourceId, conversation_id: session.id, item_id: item.id,
+    }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(gate.recover(store, "a".repeat(64))).rejects.toThrow("Native chat recovery did not verify");
+    expect(store.getItem).toHaveBeenCalledTimes(itemReads);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("settles only a matching applied receipt and holds the original key and scope through dispatch", async () => {
     const gate = adapter();
     const plan = gate.plan(principal, session, item)!;

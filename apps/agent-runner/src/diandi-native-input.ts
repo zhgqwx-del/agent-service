@@ -26,6 +26,11 @@ const receipt = z.object({ status: z.literal("applied"), source_id: id, source_v
 const deletionReceipt = z.object({ control_event_id: id, control_generation: z.literal(2), operation_id: id, local_enforced: z.literal(true) });
 const checkReceipt = z.object({ status: z.enum(["active", "suppressed"]) });
 const deletedPage = z.object({ conversation_ids: z.array(id).max(100), next_after_conversation_id: id.optional() });
+const recoveryNext = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("replay"), source_id: id, conversation_id: id, item_id: id }),
+  z.object({ status: z.literal("waiting") }),
+  z.object({ status: z.literal("done") }),
+]);
 export const nativeChatEvidenceRequest = z.object({
   slot: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   version: z.number().int().safe().positive(),
@@ -49,6 +54,7 @@ const staleEvidence = z.object({ error: z.object({ code: z.literal("STALE_REFERE
 const loopbackAddresses = new Set(["127.0.0.1", "::1", "[::1]"]);
 
 type NativeStore = Pick<MysqlSessionStore, "claimDiandiNativeInput" | "settleDiandiNativeInput" | "getSession" | "getItem">;
+type RecoveryStore = Pick<MysqlSessionStore, "readDiandiNativeInputRecoveryPlan" | "getSession" | "getItem">;
 type Account = z.infer<typeof config>["accounts"][number];
 
 const unavailable = () => new ApiError("draining", "Native chat control is temporarily unavailable.", undefined, true);
@@ -92,13 +98,15 @@ export function createDiandiNativeInputAdapter(
     return { tenantId: cfg.tenantId, ownerId, sourceSystemId: cfg.sourceSystemId };
   }
 
-  function request(path: string, account: Account, bearer: string, body: string, signal: AbortSignal, key?: string) {
+  function request(path: string, account: Account, bearer: string, body: string, signal: AbortSignal, key?: string,
+    recoveryCheckpoint?: string) {
     return fetch(new URL(path, origin), {
       method: "POST", redirect: "error", body,
       headers: {
         authorization: `Bearer ${bearer}`, "content-type": "application/json",
         "x-diandi-expected-tenant": cfg.tenantId, "x-diandi-expected-owner": account.ownerId,
         ...(key ? { "idempotency-key": key } : {}),
+        ...(recoveryCheckpoint ? { "x-diandi-recovery-checkpoint": recoveryCheckpoint } : {}),
       },
       signal: AbortSignal.any([signal, AbortSignal.timeout(2_500)]),
     });
@@ -206,6 +214,51 @@ export function createDiandiNativeInputAdapter(
     } catch { throw unavailable(); }
   }
 
+  async function recover(store: RecoveryStore, checkpoint: string) {
+    const signal = AbortSignal.timeout(30_000);
+    let previous: { sourceId: string; outcome: "unknown" | "retried" | "applied" } | undefined;
+    try {
+      if (!/^[a-f0-9]{64}$/.test(checkpoint)) throw unavailable();
+      for (;;) {
+        let replayed = false;
+        for (const account of accounts.values()) {
+          signal.throwIfAborted();
+          const scope = scopeFor(account.ownerId);
+          const nextResponse = await request("/v1/native-chat:recovery-next", account, account.token,
+            JSON.stringify({ source_system_id: scope.sourceSystemId }), signal, undefined, checkpoint);
+          const next = await controlReply(nextResponse, recoveryNext);
+          if (next.status === "done") return;
+          if (next.status === "waiting") continue;
+          if (previous?.sourceId === next.source_id && previous.outcome !== "unknown") throw unavailable();
+
+          const plan = await store.readDiandiNativeInputRecoveryPlan(scope, next.source_id);
+          if (!plan || plan.tenantId !== scope.tenantId || plan.ownerId !== scope.ownerId
+            || plan.sourceSystemId !== scope.sourceSystemId || plan.sourceId !== next.source_id
+            || plan.sessionId !== next.conversation_id || plan.itemId !== next.item_id || plan.entityId !== account.entityId) {
+            throw unavailable();
+          }
+          const session = await store.getSession(scope.tenantId, plan.sessionId);
+          if (!session || session.archivedAtMs !== undefined || !eligibleSession(session, scope.ownerId)) throw unavailable();
+          const item = await store.getItem(plan.sessionId, plan.itemId);
+          const body = item && verifyDiandiNativeInputBody(plan, item);
+          if (!body) throw unavailable();
+          signal.throwIfAborted();
+
+          const retry = previous?.sourceId === plan.sourceId;
+          const response = await request("/v1/sources:upsert", account, account.token, body, signal, plan.idempotencyKey, checkpoint)
+            .catch(() => undefined);
+          if (response && (await controlReply(response, receipt)).source_id !== plan.sourceId) throw unavailable();
+          // A lost response has an unknown commit outcome. Ask Memory again before resending; only one retry is needed here.
+          if (response) previous = { sourceId: plan.sourceId, outcome: "applied" };
+          else previous = { sourceId: plan.sourceId, outcome: retry ? "retried" : "unknown" };
+          replayed = true;
+          break;
+        }
+        if (!replayed) throw unavailable();
+      }
+    } catch { throw new Error("Native chat recovery did not verify the acknowledged input sequence"); }
+  }
+
   function plan(principal: Principal, session: Session, item: Item) {
     if (principal.tenantId !== cfg.tenantId || !eligibleSession(session, principal.userId)) return;
     const account = accounts.get(principal.userId);
@@ -295,7 +348,7 @@ export function createDiandiNativeInputAdapter(
     };
   }
 
-  return { plan, start, deletion, restoreDeleted, evidence };
+  return { plan, start, deletion, restoreDeleted, evidence, recover };
 }
 
 export type DiandiNativeInputAdapter = NonNullable<ReturnType<typeof createDiandiNativeInputAdapter>>;

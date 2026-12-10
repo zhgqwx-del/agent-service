@@ -280,6 +280,10 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   const diandiNativeInput = createDiandiNativeInputAdapter(cfg.RUNNER_DIANDI_NATIVE_INPUT_JSON,
     { host: cfg.RUNNER_HOST, production: cfg.NODE_ENV === "production",
       mysqlUrl: cfg.STORE === "mysql" ? cfg.MYSQL_URL : undefined });
+  const nativeRecoveryCheckpoint = cfg.RUNNER_DIANDI_NATIVE_RECOVERY_CHECKPOINT;
+  if (nativeRecoveryCheckpoint && !diandiNativeInput) {
+    throw new Error("Native chat recovery requires the explicit loopback MySQL development configuration");
+  }
   if (diandiHistory && (cfg.DATA_EXPORT_REQUESTS_ENABLED || cfg.DATA_EXPORT_WORKER_ENABLED)) {
     throw new Error("Protected history preview requires user-data export requests and worker to be disabled");
   }
@@ -385,6 +389,13 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
     catch {
       await store.close().catch(() => {});
       throw new Error("Native input preview requires explicit local journal preparation");
+    }
+  }
+  if (nativeRecoveryCheckpoint && diandiNativeInput && diandiNativeInputStore) {
+    try { await diandiNativeInput.recover(diandiNativeInputStore, nativeRecoveryCheckpoint); }
+    catch (error) {
+      await store.close().catch(() => {});
+      throw error;
     }
   }
   let tenantRestoreJournalWorker: TenantRestoreJournalPublicationWorker | undefined;

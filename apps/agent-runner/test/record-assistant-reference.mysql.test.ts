@@ -89,7 +89,8 @@ const diandi010 = process.env.AGENT_SERVICE_DIANDI_010 === "1";
 const diandi011 = process.env.AGENT_SERVICE_DIANDI_011 === "1";
 const diandi012 = process.env.AGENT_SERVICE_DIANDI_012 === "1";
 const diandi013 = process.env.AGENT_SERVICE_DIANDI_013 === "1";
-const nativeChatEnabled = diandi011 || diandi012 || diandi013;
+const diandi015 = process.env.AGENT_SERVICE_DIANDI_015 === "1";
+const nativeChatEnabled = diandi011 || diandi012 || diandi013 || diandi015;
 const lifecycle = diandi004 || diandi005 || diandi007 || diandi008 || diandi009 || diandi010;
 const suite = process.env.AGENT_SERVICE_INTEGRATION ? describe : describe.skip;
 function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
@@ -117,6 +118,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
     let history: Awaited<ReturnType<typeof createHistoryFixture | typeof createLifecycleFixture>> | undefined;
     let nativeChat: Awaited<ReturnType<typeof createNativeChatFixture>> | undefined;
     let nativeEnabled = false;
+    let nativeRecoveryCheckpoint: string | undefined;
     let scratch: string | undefined, serverUuid = "";
     const sessions = new Set<string>();
     let createAttempted = false, created = false, redisOwned = false, runtimeReleased = false, passed = false;
@@ -205,6 +207,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
         BLOB_DIR: join(scratch!, "blobs"), LEASE_TTL_MS: "10000", LEASE_HOLD_MS: "20", SSE_HEARTBEAT_MS: "60000",
         ...(history ? { RUNNER_DIANDI_HISTORY_JSON: history.config } : {}),
         ...(nativeEnabled ? { RUNNER_DIANDI_NATIVE_INPUT_JSON: nativeChat!.config } : {}),
+        ...(nativeRecoveryCheckpoint ? { RUNNER_DIANDI_NATIVE_RECOVERY_CHECKPOINT: nativeRecoveryCheckpoint } : {}),
       });
       const startBoundRunner = () => start(() => startRunner(runnerEnvironment()), value => { runner = value; });
       async function stopRunner() {
@@ -239,6 +242,11 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
         nativeChat = await createNativeChatFixture(owner, {
           stop: stopRunner,
           restart: restartRunner,
+          async restartForRecovery(checkpoint) {
+            nativeRecoveryCheckpoint = checkpoint;
+            try { await restartRunner(); }
+            finally { nativeRecoveryCheckpoint = undefined; }
+          },
           async crash() {
             check();
             if (!runnerProcess) throw new Error("The native chat runtime must have an owned child process to crash");
@@ -260,7 +268,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
             try { await work(); }
             finally { await admin!.query({ sql: `DROP TRIGGER ${trigger}`, timeout: 5_000 }); }
           },
-        }, diandi012 ? makeNativeHostBackup(base.sql, database, scratch) : undefined, diandi013);
+        }, diandi012 ? makeNativeHostBackup(base.sql, database, scratch) : undefined, diandi013 || diandi015, diandi015);
       }
       if (lifecycle) {
         const backup = diandi005 ? makeHydrationHostBackup(base.sql, database, scratch) : undefined;
@@ -325,7 +333,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
       await start(() => startRouter({ NODE_ENV: "test", ROUTER_HOST: "127.0.0.1", ROUTER_PORT: "0", RUNNERS: runnerUrl,
         INTERNAL_ROUTER_TOKEN: internalToken, REDIS_URL: base.redis.toString(), REDIS_PREFIX: prefix,
         REDIS_NAMESPACE_ID: `record_reference_${suffix}`, HEALTH_INTERVAL_MS: "1000", SHUTDOWN_GRACE_MS: "0",
-        ...(diandi012 || diandi013 ? { SESSION_TOMBSTONE_ENABLED: "1" } : {}),
+        ...(diandi012 || diandi013 || diandi015 ? { SESSION_TOMBSTONE_ENABLED: "1" } : {}),
       }), value => { router = value;
         routerListeners = new Map(signals.map(name => [name, process.listeners(name).filter(listener => !beforeRouter.get(name)!.includes(listener))])); });
       const routerUrl = await listeningUrl(router!.server as HttpServer); check();
@@ -413,6 +421,10 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
 
 // The synthetic App runs through the same real router and runner listeners as DIANDI.
 suite("record assistant reference through real router/Pi/MySQL/Redis", () => {
+  if (diandi015) {
+    recordRuntimeTest("DIANDI-015 restores acknowledged corrections after a PostgreSQL-only rollback before opening reads", undefined, 220_000);
+    return;
+  }
   if (diandi013) {
     recordRuntimeTest("DIANDI-013 derives and corrects exact native chat evidence, then suppresses late jobs after deletion and revocation", undefined, 190_000);
     return;

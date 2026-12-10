@@ -82,6 +82,7 @@ import {
   verifyDiandiNativeInputBody,
   type DiandiNativeInputClaim,
   type DiandiNativeInputOutcome,
+  type DiandiNativeInputPlan,
   type DiandiNativeInputScope,
 } from "../diandi-native-input.js";
 import {
@@ -47170,6 +47171,22 @@ export class MysqlSessionStore implements
     } finally {
       conn.release();
     }
+  }
+
+  async readDiandiNativeInputRecoveryPlan(scope: DiandiNativeInputScope, sourceId: string): Promise<DiandiNativeInputPlan | undefined> {
+    const [rows] = await this.pool.query<Row[]>(`SELECT item_id, session_id, entity_id, source_group_id,
+      idempotency_key, payload_sha256, created_at_ms
+      FROM diandi_native_input_journal
+      WHERE tenant_id=? AND owner_id=? AND source_system_id=? AND source_id=? AND state IN ('pending','applied')
+      LIMIT 2`, [scope.tenantId, scope.ownerId, scope.sourceSystemId, sourceId]);
+    if (rows.length > 1) throw new Error("Native chat recovery source identity is ambiguous");
+    const row = rows[0];
+    if (!row) return;
+    return {
+      ...scope, sourceId, itemId: String(row.item_id), sessionId: String(row.session_id), entityId: String(row.entity_id),
+      sourceGroupId: String(row.source_group_id), idempotencyKey: String(row.idempotency_key),
+      payloadSha256: String(row.payload_sha256), createdAtMs: Number(row.created_at_ms),
+    };
   }
 
   async settleDiandiNativeInput(claim: DiandiNativeInputClaim, outcome: DiandiNativeInputOutcome): Promise<void> {

@@ -36,6 +36,7 @@ const Env = z.object({
   RUNNER_HOST: z.string().default("127.0.0.1"),
   RUNNER_DIANDI_HISTORY_JSON: z.string().optional(),
   RUNNER_DIANDI_NATIVE_INPUT_JSON: z.string().optional(),
+  RUNNER_DIANDI_NATIVE_RECOVERY_CHECKPOINT: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   /** Must be unique among simultaneously running replicas. Production gets a UUID when omitted. */
   RUNNER_ID: z.string().trim().regex(/^[A-Za-z0-9._:-]{1,128}$/).optional(),
   /** address other runners/router use to reach this runner */
