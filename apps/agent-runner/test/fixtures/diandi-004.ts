@@ -256,7 +256,10 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       expect(JSON.stringify(history(1))).not.toContain('"value":"631"');
       expect(JSON.stringify(history(2))).toContain('"value":"752"');
       const sources = (index: number) => history(index).items.flatMap(item => item.source_refs.map(ref => ref.source_id));
-      expect(sources(0)).toContain(evidence.AC01.sourceId);
+      expect(sources(0)).toEqual([evidence.AC01.sourceId]);
+      expect(sources(0)).not.toContain(evidence.DIANDI006.distractorSourceId);
+      expect(JSON.stringify(history(0))).not.toContain('"value":"832"');
+      expect(JSON.stringify(vendor.requests[0]!.body)).not.toContain("找一下之前 0.631 升的饮水记录");
       expect(sources(1)).not.toContain(evidence.AC01.sourceId);
       expect(sources(2)).toContain(evidence.AC02.sourceId);
       expect(sources(2)).not.toContain(evidence.AC01.sourceId);

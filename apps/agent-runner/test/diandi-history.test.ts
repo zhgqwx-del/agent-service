@@ -60,7 +60,8 @@ describe("DIANDI-003 trusted history adapter", () => {
     vi.stubGlobal("fetch", fetch);
     await expect(authority.prepare(turnId, new AbortController().signal)).resolves.toEqual({ bundleId: "bun_ready", canonicalInjection: canonical });
     expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({
-      turn_ref: { session_id: sessionId, turn_id: turnId }, current_input: { source_id: sourceId, source_group_id: sourceGroupId },
+      turn_ref: { session_id: sessionId, turn_id: turnId }, time_basis: "recorded_at",
+      current_input: { source_id: sourceId, source_group_id: sourceGroupId },
     });
     await expect(authority.prepare(turnId, new AbortController().signal)).rejects.toThrow("Protected history");
     await expect(gate.validate(owner, session, "bun_ready")).resolves.toBe(true);
@@ -72,6 +73,41 @@ describe("DIANDI-003 trusted history adapter", () => {
       expect(headers.get("x-diandi-expected-tenant")).toBe(owner.tenantId);
       expect(headers.get("x-diandi-expected-owner")).toBe(owner.userId);
     }
+  });
+
+  it("forwards the signed query and time basis only after checking their signature", async () => {
+    const owner = { tenantId, userId };
+    const gate = adapter();
+    const historyQuery = { text: "查一下2028年2月29日的白水记录", timeBasis: "occurred" };
+    function descriptor(query: typeof historyQuery) {
+      const signature = createHmac("sha256", Buffer.from(signingKey, "hex"))
+        .update(JSON.stringify([tenantId, userId, sessionId, feedbackKey, entityId, sourceId, sourceGroupId, query.text, query.timeBasis]))
+        .digest("hex");
+      return { ...signed, diandiHistory: { entityId, sourceId, sourceGroupId, signature, historyQuery: query } };
+    }
+    const input = descriptor(historyQuery);
+    for (const query of [{ ...historyQuery, text: "找另一条" }, { ...historyQuery, timeBasis: "recorded_at" }]) {
+      expect(() => gate.authorize(owner, session, {
+        ...input, diandiHistory: { ...input.diandiHistory, historyQuery: query },
+      }, feedbackKey)).toThrow();
+    }
+    expect(() => gate.authorize(owner, session, {
+      ...signed, diandiHistory: { ...signed.diandiHistory, historyQuery },
+    }, feedbackKey)).toThrow();
+    expect(() => gate.authorize(owner, session, descriptor({ ...historyQuery, text: "水".repeat(1_366) }), feedbackKey)).toThrow();
+
+    const authority = gate.authorize(owner, session, input, feedbackKey);
+    expect(authority.publicMetadata).toEqual({ diandiFeedbackKey: feedbackKey, diandiHistory: true });
+    const canonical = JSON.stringify({ purpose: "respond_to_record", items: [], gaps: [] });
+    const fetch = vi.fn(async (_: URL, __?: RequestInit) => Response.json({
+      bundle_id: "bun_query", bundle_kind: "context", bundle_hash: "sha256:" + createHash("sha256").update(canonical).digest("hex"),
+      canonical_injection: canonical, expires_at: new Date(Date.now() + 60_000).toISOString(),
+    }));
+    vi.stubGlobal("fetch", fetch);
+    await authority.prepare(turnId, new AbortController().signal);
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({
+      time_basis: "occurred", current_input: { source_id: sourceId, source_group_id: sourceGroupId, text: historyQuery.text },
+    });
   });
 
   it("only admits an actual numeric loopback model destination", () => {

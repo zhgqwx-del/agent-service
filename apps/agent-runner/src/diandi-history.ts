@@ -20,7 +20,11 @@ const configSchema = z.object({
     cleanupToken: bearer.optional(),
   }).strict()).min(1),
 }).strict();
-const descriptor = z.object({ entityId: id, sourceId: id, sourceGroupId: id, signature: digest }).strict();
+const historyQuery = z.object({
+  text: z.string().refine(value => value.trim().length > 0 && Buffer.byteLength(value, "utf8") <= 4_096),
+  timeBasis: z.enum(["recorded_at", "occurred"]),
+}).strict();
+const descriptor = z.object({ entityId: id, sourceId: id, sourceGroupId: id, signature: digest, historyQuery: historyQuery.optional() }).strict();
 const bundle = z.object({
   bundle_id: id,
   bundle_kind: z.literal("context"),
@@ -173,10 +177,11 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
       const trusted = account(principal, session);
       const request = descriptor.safeParse(metadata.diandiHistory);
       if (!trusted || !request.success || !key || metadata.diandiFeedbackKey !== key) throw denied();
-      const { entityId, sourceId, sourceGroupId, signature } = request.data;
+      const { entityId, sourceId, sourceGroupId, signature, historyQuery } = request.data;
       if (entityId !== trusted.entityId) throw denied();
+      const queryFields = historyQuery ? [historyQuery.text, historyQuery.timeBasis] : [];
       const expected = createHmac("sha256", signingKey)
-        .update(JSON.stringify([principal.tenantId, principal.userId, session.id, key, entityId, sourceId, sourceGroupId]))
+        .update(JSON.stringify([principal.tenantId, principal.userId, session.id, key, entityId, sourceId, sourceGroupId, ...queryFields]))
         .digest();
       if (!timingSafeEqual(expected, Buffer.from(signature, "hex"))) throw denied();
       return {
@@ -201,8 +206,8 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
               turn_ref: { session_id: session.id, turn_id: turnId },
               ...(trusted.cleanupToken ? { consumer_id: session.id } : {}),
               purpose: "respond_to_record", about_entity_id: entityId,
-              current_input: { source_id: sourceId, source_group_id: sourceGroupId },
-              domains: ["hydration"], time_basis: "recorded_at", token_budget: 1_200, max_items: 8, deadline_ms: 1_800,
+              current_input: { source_id: sourceId, source_group_id: sourceGroupId, ...(historyQuery ? { text: historyQuery.text } : {}) },
+              domains: ["hydration"], time_basis: historyQuery?.timeBasis ?? "recorded_at", token_budget: 1_200, max_items: 8, deadline_ms: 1_800,
             },
           }));
           if (!result.success) throw unavailable();
