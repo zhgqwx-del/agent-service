@@ -18,6 +18,7 @@ import { verifyDiandi002, verifyDiandiH5 } from "./fixtures/diandi-002.js";
 import { createHistoryFixture } from "./fixtures/diandi-003.js";
 import { createLifecycleFixture, startLifecycleRunnerProcess, weightReviewReply } from "./fixtures/diandi-004.js";
 import { makeHydrationHostBackup } from "./fixtures/diandi-005.js";
+import { createPropagationFixture, type PropagationHost } from "./fixtures/diandi-019.js";
 import { createNativeChatFixture, type NativeChatHost } from "./fixtures/diandi-011.js";
 import { makeNativeHostBackup } from "./fixtures/diandi-012.js";
 import { createSourceAuthorityExecutor } from "./fixtures/mysql-authority.js";
@@ -90,8 +91,9 @@ const diandi011 = process.env.AGENT_SERVICE_DIANDI_011 === "1";
 const diandi012 = process.env.AGENT_SERVICE_DIANDI_012 === "1";
 const diandi013 = process.env.AGENT_SERVICE_DIANDI_013 === "1";
 const diandi015 = process.env.AGENT_SERVICE_DIANDI_015 === "1";
+const diandi019 = process.env.AGENT_SERVICE_DIANDI_019 === "1";
 const nativeChatEnabled = diandi011 || diandi012 || diandi013 || diandi015;
-const lifecycle = diandi004 || diandi005 || diandi007 || diandi008 || diandi009 || diandi010;
+const lifecycle = diandi019 || diandi004 || diandi005 || diandi007 || diandi008 || diandi009 || diandi010;
 const suite = process.env.AGENT_SERVICE_INTEGRATION ? describe : describe.skip;
 function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
   it(name, async context => {
@@ -115,12 +117,12 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
     let runtime: Awaited<ReturnType<typeof prepareMysqlRuntimeFixture>> | undefined;
     let runner: Awaited<ReturnType<typeof startRunner>> | undefined, router: Awaited<ReturnType<typeof startRouter>> | undefined;
     let runnerProcess: ReturnType<typeof startLifecycleRunnerProcess> | undefined;
-    let history: Awaited<ReturnType<typeof createHistoryFixture | typeof createLifecycleFixture>> | undefined;
+    let history: Awaited<ReturnType<typeof createHistoryFixture | typeof createLifecycleFixture | typeof createPropagationFixture>> | undefined;
     let nativeChat: Awaited<ReturnType<typeof createNativeChatFixture>> | undefined;
     let nativeEnabled = false;
     let nativeRecoveryCheckpoint: string | undefined;
     let scratch: string | undefined, serverUuid = "";
-    const sessions = new Set<string>();
+    const sessions = new Map<string, string>();
     let createAttempted = false, created = false, redisOwned = false, runtimeReleased = false, passed = false;
     let servicesClosed = false, coldUncertain = false, startupUncertain = false;
     const starts: Promise<unknown>[] = [], nativeSockets = new Set<Socket>(), nativeCloses = new Set<Promise<void>>();
@@ -141,9 +143,9 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
       const errors: unknown[] = [];
       const clean = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
       await Promise.allSettled(starts);
-      for (const sessionId of sessions) {
+      for (const [sessionId, userId] of sessions) {
         const active = runner?.host.activeTurn(sessionId);
-        if (active) await clean(() => runner!.host.interrupt(owner, sessionId, active.id));
+        if (active) await clean(() => runner!.host.interrupt({ tenantId: owner.tenantId, userId }, sessionId, active.id));
       }
       if (router) {
         const server = router.server as HttpServer;
@@ -272,9 +274,14 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
       }
       if (lifecycle) {
         const backup = diandi005 ? makeHydrationHostBackup(base.sql, database, scratch) : undefined;
-        history = await createLifecycleFixture(owner.tenantId, {
+        const lifecycleHost: PropagationHost = {
           stop: stopRunner,
           restart: restartRunner,
+          async inspectPriorInput({ sessionId, turnId, marker }) {
+            const [rows] = await admin!.query<RowDataPacket[]>(`SELECT body FROM \`${database}\`.items WHERE session_id=? AND turn_id=?`,
+              [sessionId, turnId]);
+            return JSON.stringify(rows).includes(marker);
+          },
           async inspectCleanup(sessionId) {
             const [sessions] = await admin!.query<RowDataPacket[]>(`SELECT user_id,metadata FROM \`${database}\`.sessions
               WHERE session_id=? AND tenant_id=?`, [sessionId, owner.tenantId]);
@@ -307,7 +314,9 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
             return { ownerId: String(row?.user_id), turnId, throughSeq: Number(durable.throughSeq),
               hostSessionRevision: Number(durable.hostSessionRevision) };
           },
-        }, {
+        };
+        history = diandi019 ? await createPropagationFixture(owner.tenantId, lifecycleHost)
+          : await createLifecycleFixture(owner.tenantId, lifecycleHost, {
           viaH5: diandi007 || diandi008 || diandi009,
           answerEvaluation: diandi008 || diandi009,
           answerAbstention: diandi009,
@@ -353,7 +362,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
         expect(createdAgent.status).toBe(201);
         agent = AgentDefinition.parse(await createdAgent.json());
       }
-      const fixture: RecordRuntimeFixture = { owner, agent, vendor, scratch, trackSession: id => { sessions.add(id); },
+      const fixture: RecordRuntimeFixture = { owner, agent, vendor, scratch, trackSession: (id, userId = owner.userId) => { sessions.set(id, userId); },
         connection: { baseUrl: routerUrl, serviceApiKey: key, userId: owner.userId, signal },
         beforeVendorResponse: hook => { responseHook = hook; },
         async openCold() {
@@ -421,6 +430,10 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
 
 // The synthetic App runs through the same real router and runner listeners as DIANDI.
 suite("record assistant reference through real router/Pi/MySQL/Redis", () => {
+  if (diandi019) {
+    recordRuntimeTest("DIANDI-019 propagates concurrent erase, revoke and correction through real Agent and Memory", undefined, 315_000);
+    return;
+  }
   if (diandi015) {
     recordRuntimeTest("DIANDI-015 restores acknowledged corrections after a PostgreSQL-only rollback before opening reads", undefined, 220_000);
     return;

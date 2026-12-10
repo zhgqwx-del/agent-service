@@ -46406,32 +46406,37 @@ export class MysqlSessionStore implements
           throw new Error("idempotency scope does not match the locked session");
         }
         const keyParams = [tenantId, userId, batch.sessionId, receipt.key];
-        const [idemRows] = await conn.query<Row[]>(
-          "SELECT value, request_hash, expires_at_ms FROM idempotency_keys WHERE tenant_id=? AND user_id=? AND session_id=? AND idem_key=? FOR UPDATE",
-          keyParams,
-        );
-        const existing = idemRows[0];
-        const now = Date.now();
-        // A legacy runner completes a reservation with an unconditional UPDATE by primary key. Do
-        // not replace even an expired pending row: that delayed UPDATE could otherwise overwrite the
-        // new completed receipt. Operations may delete pending rows after all legacy runners exit.
-        if (existing && existing.value == null) {
-          throw new IdempotencyPendingError(Number(existing.expires_at_ms));
-        }
-        if (existing && Number(existing.expires_at_ms) >= now && existing.value != null) {
-          const stored: IdempotencyReceipt = {
-            requestHash: existing.request_hash == null ? undefined : String(existing.request_hash),
-            value: parse(existing.value),
-            expiresAtMs: Number(existing.expires_at_ms),
-          };
-          if (!stored.requestHash || stored.requestHash === receipt.requestHash) throw new IdempotencyReplayError(stored);
-          throw new IdempotencyMismatchError(stored);
-        }
-        // New code never creates pending rows. An expired completed receipt is safe to replace.
-        if (existing) {
+        const valueParams = [receipt.requestHash, json(receipt.value), receipt.expiresAtMs];
+        try {
+          // Locking a missing key first can deadlock independent sessions that insert into the
+          // same InnoDB index gap. The receipt and turn are still published by one commit.
           await conn.query(
-            "DELETE FROM idempotency_keys WHERE tenant_id=? AND user_id=? AND session_id=? AND idem_key=?",
+            "INSERT INTO idempotency_keys (tenant_id, user_id, session_id, idem_key, request_hash, value, expires_at_ms) VALUES (?,?,?,?,?,?,?)",
+            [...keyParams, ...valueParams],
+          );
+        } catch (error) {
+          if ((error as { code?: string }).code !== "ER_DUP_ENTRY") throw error;
+          const [idemRows] = await conn.query<Row[]>(
+            "SELECT value, request_hash, expires_at_ms FROM idempotency_keys WHERE tenant_id=? AND user_id=? AND session_id=? AND idem_key=? FOR UPDATE",
             keyParams,
+          );
+          const existing = idemRows[0];
+          if (!existing) throw error;
+          // A legacy runner can still finish a pending reservation with an unconditional UPDATE.
+          if (existing.value == null) throw new IdempotencyPendingError(Number(existing.expires_at_ms));
+          if (Number(existing.expires_at_ms) >= Date.now()) {
+            const stored: IdempotencyReceipt = {
+              requestHash: existing.request_hash == null ? undefined : String(existing.request_hash),
+              value: parse(existing.value),
+              expiresAtMs: Number(existing.expires_at_ms),
+            };
+            if (!stored.requestHash || stored.requestHash === receipt.requestHash) throw new IdempotencyReplayError(stored);
+            throw new IdempotencyMismatchError(stored);
+          }
+          // An expired completed receipt can be replaced under its current row lock.
+          await conn.query(
+            "UPDATE idempotency_keys SET request_hash=?, value=?, expires_at_ms=? WHERE tenant_id=? AND user_id=? AND session_id=? AND idem_key=?",
+            [...valueParams, ...keyParams],
           );
         }
       }
@@ -46653,13 +46658,6 @@ export class MysqlSessionStore implements
           ])],
         );
         for (const { billing } of stagedUsage) await insertBillingUsageFact(conn, billing);
-      }
-      if (batch.idempotency) {
-        const receipt = batch.idempotency;
-        await conn.query(
-          "INSERT INTO idempotency_keys (tenant_id, user_id, session_id, idem_key, request_hash, value, expires_at_ms) VALUES (?,?,?,?,?,?,?)",
-          [tenantId, userId, batch.sessionId, receipt.key, receipt.requestHash, json(receipt.value), receipt.expiresAtMs],
-        );
       }
       if (batch.lifecycle?.type === "tombstone") {
         const generation = batch.lifecycle.deletionGeneration;

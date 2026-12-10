@@ -78,7 +78,7 @@ const validation = z.object({
 const consumer = z.object({ consumer_id: id, state: z.literal("ACTIVE") });
 const changes = z.object({ last_acked_change_seq: z.number().int().safe().nonnegative().optional(), changes: z.array(z.object({
   change_seq: z.number().int().positive().safe(),
-  event_type: z.enum(["source_erased", "grant_revoked"]),
+  event_type: z.enum(["source_revised", "source_erased", "grant_revoked"]),
   bundle_ids: z.array(id).max(64),
   requires_context_reset: z.literal(true),
 })).max(1) });
