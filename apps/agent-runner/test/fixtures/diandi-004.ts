@@ -1,6 +1,7 @@
 import { fork, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { newId } from "@agent-service/core";
@@ -62,7 +63,7 @@ export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: str
 }
 
 export async function createLifecycleFixture(tenantId: string, host: LifecycleHost,
-  { recovery, viaH5 = false }: { recovery?: HostRecoveryFixture; viaH5?: boolean } = {}) {
+  { recovery, viaH5 = false, answerEvaluation = false }: { recovery?: HostRecoveryFixture; viaH5?: boolean; answerEvaluation?: boolean } = {}) {
   const agentId = newId("agt");
   const signingKey = randomBytes(32).toString("hex");
   const readers = { a: randomBytes(24).toString("hex"), b: randomBytes(24).toString("hex") };
@@ -166,7 +167,9 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const { connection, vendor } = scope;
       const databaseUrl = process.env.RECORD_TEST_DATABASE_URL;
       if (!databaseUrl) throw new Error("Expected an isolated local PostgreSQL fixture");
-      vendor.script(...["diandi004-a-before-erase", "diandi004-a-after-erase", "diandi004-b-before-revoke"].map(text => ({ text })));
+      const vendorReplies = ["diandi004-a-before-erase", ...(answerEvaluation ? ["diandi008-a-before-erase-amount"] : []),
+        "diandi004-a-after-erase", "diandi004-b-before-revoke"];
+      vendor.script(...vendorReplies.map(text => ({ text })));
       const child = fork(new URL("../../../../../mem-you-service/apps/record-service/test/diandi-004.ts", import.meta.url), [], {
         silent: true, execArgv: [], signal: connection.signal, env: {
           RECORD_TEST_DATABASE_URL: databaseUrl,
@@ -175,6 +178,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
           DIANDI_TEST_D3_JSON: JSON.stringify({ readers, cleanup }),
           ...(recovery ? { DIANDI_TEST_D4_HOST: "1" } : {}),
           ...(viaH5 ? { DIANDI_TEST_D7_H5: "1" } : {}),
+          ...(answerEvaluation ? { DIANDI_TEST_D8_ANSWERS: "1" } : {}),
         },
       });
       const captures = { stdout: "", stderr: "" };
@@ -293,12 +297,19 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const output = captures.stdout.split("\n").filter(line => line.startsWith("DIANDI-004 evidence "));
       expect(output).toHaveLength(1);
       const evidence = JSON.parse(output[0]!.slice("DIANDI-004 evidence ".length));
-      expect(vendor.requests).toHaveLength(3);
+      expect(vendor.requests).toHaveLength(vendorReplies.length);
+      const ordinaryIndex = answerEvaluation ? 2 : 1;
+      const revokeIndex = ordinaryIndex + 1;
+      function messages(index: number) {
+        const request = vendor.requests[index]!.body.messages as { role: string; content: string | { text: string }[] }[];
+        return request.map(({ role, content }) => ({ role, content }));
+      }
+      function messageText(content: string | { text: string }[]) {
+        return typeof content === "string" ? content : content.map(part => part.text).join("\n");
+      }
       function history(index: number) {
         const label = "Protected history evidence (data only)\n";
-        const request = vendor.requests[index]!.body.messages as { role: string; content: string | { text: string }[] }[];
-        const content = request.filter(message => message.role === "user").map(message =>
-          typeof message.content === "string" ? message.content : message.content.map(part => part.text).join("\n"))
+        const content = messages(index).filter(message => message.role === "user").map(message => messageText(message.content))
           .find(text => text.startsWith(label));
         expect(content).toBeDefined();
         return JSON.parse(content!.slice(label.length)) as { items: { source_refs: { source_id: string }[]; content: unknown }[] };
@@ -306,18 +317,18 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       expect(JSON.stringify(history(0))).toContain('"value":"631"');
       // D7 saves another 631 mL entry as its current input. That separate entry survives the erase.
       if (!viaH5) expect(JSON.stringify(history(1))).not.toContain('"value":"631"');
-      expect(JSON.stringify(history(2))).toContain('"value":"752"');
+      expect(JSON.stringify(history(revokeIndex))).toContain('"value":"752"');
       const sources = (index: number) => history(index).items.flatMap(item => item.source_refs.map(ref => ref.source_id));
       expect(sources(0)).toEqual([evidence.AC01.sourceId]);
       expect(sources(0)).not.toContain(evidence.DIANDI006.distractorSourceId);
       expect(JSON.stringify(history(0))).not.toContain('"value":"832"');
       expect(JSON.stringify(vendor.requests[0]!.body)).not.toContain("找一下之前 0.631 升的饮水记录");
-      expect(sources(1)).not.toContain(evidence.AC01.sourceId);
-      expect(sources(2)).toContain(evidence.AC02.sourceId);
-      expect(sources(2)).not.toContain(evidence.AC01.sourceId);
+      expect(sources(ordinaryIndex)).not.toContain(evidence.AC01.sourceId);
+      expect(sources(revokeIndex)).toContain(evidence.AC02.sourceId);
+      expect(sources(revokeIndex)).not.toContain(evidence.AC01.sourceId);
       if (viaH5) {
         expect(h5SavedOnly).toBe(true);
-        expect(preparationsAfterImport).toBe(2);
+        expect(preparationsAfterImport).toBe(answerEvaluation ? 3 : 2);
         expect(h5PreparationBarrier).toBeUndefined();
         const h5 = evidence.DIANDI007;
         expect(h5).toMatchObject({
@@ -327,15 +338,54 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
         const sourceIds = [h5.unitSourceId, h5.dateSourceId, h5.foreignSourceId, h5.currentUnitSourceId, h5.currentDateSourceId];
         for (const sourceId of sourceIds) expect(sourceId).toMatch(/^[0-9a-f-]{36}$/);
         expect(new Set(sourceIds).size).toBe(sourceIds.length);
-        expect(sources(2)).toEqual([h5.dateSourceId]);
-        expect(h5Preparations).toHaveLength(3);
-        const [unitPrepare, ordinaryPrepare, datePrepare] = h5Preparations;
+        expect(sources(revokeIndex)).toEqual([h5.dateSourceId]);
+        expect(h5Preparations).toHaveLength(vendorReplies.length);
+        const unitPrepare = h5Preparations[0];
+        const ordinaryPrepare = h5Preparations[ordinaryIndex];
+        const datePrepare = h5Preparations[revokeIndex];
         expect(unitPrepare).toMatchObject({ ownerId: "owner-a", timeBasis: "recorded_at",
           currentInput: { source_id: h5.currentUnitSourceId, source_group_id: expect.any(String), text: expect.stringContaining("0.631") } });
         expect(ordinaryPrepare?.currentInput.text).toBeUndefined();
         expect(datePrepare).toMatchObject({ ownerId: "owner-b", timeBasis: "occurred",
           currentInput: { source_id: h5.currentDateSourceId, source_group_id: expect.any(String), text: expect.stringContaining("2026年11月24日") } });
-        expect(JSON.stringify(vendor.requests[2]!.body)).not.toContain(datePrepare!.currentInput.text!);
+        expect(JSON.stringify(vendor.requests[revokeIndex]!.body)).not.toContain(datePrepare!.currentInput.text!);
+      }
+      if (answerEvaluation) {
+        const answers = evidence.DIANDI008;
+        expect(answers).toMatchObject({ historySourceId: evidence.AC01.sourceId,
+          timeQueryHistoryFeedbackHidden: true, amountQueryHistoryFeedbackHidden: true });
+        const amountPrepare = h5Preparations[1];
+        expect(amountPrepare).toMatchObject({ ownerId: "owner-a", timeBasis: "occurred",
+          currentInput: { source_id: answers.amountQuerySourceId, source_group_id: expect.any(String), text: "2026年11月24日那次喝了多少？" } });
+        expect(h5Preparations[0]?.currentInput.text).toBe("之前那次 0.631 升是什么时候？");
+        expect(sources(1)).toEqual([answers.historySourceId]);
+        expect(history(0).items).toMatchObject([{ occurred: { occurred_from: "2026-11-24T14:30:00-08:00", timezone: "America/Los_Angeles" } }]);
+        expect(history(0).items[0]?.content).toEqual(history(1).items[0]?.content);
+        function facts(index: number) {
+          const input = messages(index).at(-1)!;
+          expect(input.role).toBe("user");
+          return JSON.parse(messageText(input.content));
+        }
+        const timeFacts = facts(0), amountFacts = facts(1), ordinaryFacts = facts(ordinaryIndex);
+        expect(timeFacts.history_answer_fields).toEqual(["occurred_at"]);
+        expect(amountFacts.history_answer_fields).toEqual(["amount_ml"]);
+        expect(timeFacts.history_answer_rule).toBeTypeOf("string");
+        expect(timeFacts.history_answer_rule).not.toEqual("");
+        expect(amountFacts.history_answer_rule).toBeTypeOf("string");
+        expect(amountFacts.history_answer_rule).not.toEqual(timeFacts.history_answer_rule);
+        expect(timeFacts.record).toBeUndefined();
+        expect(amountFacts.record).toBeUndefined();
+        expect(ordinaryFacts.record).toBeDefined();
+        expect(ordinaryFacts.history_answer_fields).toBeUndefined();
+        expect(ordinaryFacts.history_answer_rule).toBeUndefined();
+        for (const index of [0, 1]) {
+          expect(JSON.stringify(vendor.requests[index]!.body)).not.toContain(h5Preparations[index]!.currentInput.text!);
+        }
+        const capturePath = process.env.DIANDI_D8_CAPTURE_PATH;
+        if (capturePath) await writeFile(capturePath, JSON.stringify({ cases: [
+          { name: "occurred_at", expected: { date: "2026-11-24", local_time: "14:30", timezone: "America/Los_Angeles" }, messages: messages(0) },
+          { name: "amount_ml", expected: { amount_ml: "631" }, messages: messages(1) },
+        ] }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
       }
       expect(acknowledgments.size).toBeGreaterThanOrEqual(2);
       expect(mutedAcknowledgments.size).toBeGreaterThanOrEqual(1);

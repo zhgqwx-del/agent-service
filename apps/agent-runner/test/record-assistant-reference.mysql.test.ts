@@ -81,7 +81,8 @@ const diandi003 = process.env.AGENT_SERVICE_DIANDI_003 === "1";
 const diandi004 = process.env.AGENT_SERVICE_DIANDI_004 === "1";
 const diandi005 = process.env.AGENT_SERVICE_DIANDI_005 === "1";
 const diandi007 = process.env.AGENT_SERVICE_DIANDI_007 === "1";
-const lifecycle = diandi004 || diandi005 || diandi007;
+const diandi008 = process.env.AGENT_SERVICE_DIANDI_008 === "1";
+const lifecycle = diandi004 || diandi005 || diandi007 || diandi008;
 const suite = process.env.AGENT_SERVICE_INTEGRATION ? describe : describe.skip;
 function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
   it(name, async context => {
@@ -237,16 +238,19 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
             const eventBodies = JSON.stringify(events);
             expect(eventBodies).not.toContain("diandi004-a-before-erase");
             expect(eventBodies).not.toContain("diandi004-b-before-revoke");
-            expect(eventBodies).not.toMatch(diandi007 ? /"amount":"(?:631|514)"/ : /"amount":"(?:432|514)"/);
+            expect(eventBodies).not.toContain("diandi008-a-before-erase-amount");
+            expect(eventBodies).not.toMatch(diandi007 || diandi008 ? /"amount":"(?:631|670|514)"/ : /"amount":"(?:432|514)"/);
             const hotEvents = JSON.stringify(await redis!.xrange(redisSessionKeys(sessionId, prefix).stream, "-", "+"));
             expect(hotEvents).not.toContain("item/completed");
             expect(hotEvents).not.toContain("diandi004-a-before-erase");
             expect(hotEvents).not.toContain("diandi004-b-before-revoke");
+            expect(hotEvents).not.toContain("diandi008-a-before-erase-amount");
             return { ownerId: String(row?.user_id), turnId, throughSeq: Number(durable.throughSeq),
               hostSessionRevision: Number(durable.hostSessionRevision) };
           },
         }, {
-          viaH5: diandi007,
+          viaH5: diandi007 || diandi008,
+          answerEvaluation: diandi008,
           recovery: backup && {
             ...backup,
             async assertOldBodyPresent(sessionId, turnId) {
@@ -353,6 +357,10 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
 
 // The synthetic App runs through the same real router and runner listeners as DIANDI.
 suite("record assistant reference through real router/Pi/MySQL/Redis", () => {
+  if (diandi008) {
+    recordRuntimeTest("DIANDI-008 Chat H5 carries distinct historical answer fields for the same authorized source", undefined, 160_000);
+    return;
+  }
   if (diandi007) {
     recordRuntimeTest("DIANDI-007 Chat H5 recalls scoped drinking history and hides deleted or revoked feedback", undefined, 160_000);
     return;
