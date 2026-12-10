@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "@agent-service/protocol";
+import { MemorySessionStore } from "@agent-service/store";
 import { createDiandiHistoryAdapter } from "../src/diandi-history.js";
 
 const signingKey = "84".repeat(32);
@@ -80,4 +81,28 @@ describe("DIANDI-003 trusted history adapter", () => {
     expect(() => authority.assertDestination(new URL("https://vendor.example/chat"))).toThrow();
     expect(() => authority.assertDestination("http://localhost:8769/chat")).toThrow();
   });
+});
+
+it("clears a restored host snapshot using the independently acknowledged sequence", async () => {
+  const store = new MemorySessionStore();
+  vi.spyOn(store, "listProtectedEvidenceSessions").mockResolvedValue({
+    data: [{ sessionId, turnId }], nextCursor: null,
+  });
+  const clear = vi.spyOn(store, "clearProtectedEvidence").mockResolvedValue({
+    throughSeq: 4, hostSessionRevision: 1, resetAt: new Date().toISOString(),
+  });
+  const fetch = vi.fn(async (_url: URL, _request?: RequestInit) => Response.json({
+    changes: [], last_acked_change_seq: 4,
+  }));
+  vi.stubGlobal("fetch", fetch);
+  const gate = createDiandiHistoryAdapter(JSON.stringify({
+    ...config, accounts: [{ ...config.accounts[0], cleanupToken: "synthetic-cleanup-grant" }],
+  }), { host: "127.0.0.1", production: false })!;
+  const settle = vi.fn(async () => true);
+  const worker = gate.startCleanup(store, settle)!;
+  try {
+    await vi.waitFor(() => expect(clear).toHaveBeenCalledWith(expect.objectContaining({ sessionId, turnId, throughSeq: 4 })));
+    expect(settle).toHaveBeenCalled();
+    expect(fetch.mock.calls.every(([, request]) => request?.method === "GET")).toBe(true);
+  } finally { await worker.stop(); }
 });

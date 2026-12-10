@@ -5,7 +5,7 @@ import {
 import type { CommitBatch } from "./types.js";
 
 export type ProtectedEvidenceSessionScope = Pick<Session, "tenantId" | "userId" | "agentId" | "agentVersion">;
-export interface ProtectedEvidenceSessionRef { sessionId: string; turnId: string }
+export interface ProtectedEvidenceSessionRef { sessionId: string; turnId: string; cleanupThroughSeq?: number }
 export type ProtectedEvidenceCleanupInput = ProtectedEvidenceSessionRef & Pick<Session, "tenantId" | "userId"> & { throughSeq: number };
 
 export interface ProtectedEvidenceCleanupReceipt {
@@ -19,7 +19,7 @@ export function protectedEvidenceLifecycleTurn(metadata: Session["metadata"]): s
   return metadata[protectedEvidenceLifecycleMetadataKey] === true && typeof turn === "string" ? turn : undefined;
 }
 
-function cleanupReceipt(metadata: Session["metadata"]): ProtectedEvidenceCleanupReceipt | undefined {
+export function cleanupReceipt(metadata: Session["metadata"]): ProtectedEvidenceCleanupReceipt | undefined {
   if (!Object.hasOwn(metadata, protectedEvidenceCleanupMetadataKey)) return;
   const receipt = metadata[protectedEvidenceCleanupMetadataKey] as ProtectedEvidenceCleanupReceipt | null;
   if (!receipt || !Number.isSafeInteger(receipt.throughSeq) || receipt.throughSeq < 1

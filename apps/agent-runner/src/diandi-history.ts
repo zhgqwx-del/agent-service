@@ -37,7 +37,7 @@ const validation = z.object({
   results: z.tuple([z.object({ bundle_id: id, status: z.string() })]),
 });
 const consumer = z.object({ consumer_id: id, state: z.literal("ACTIVE") });
-const changes = z.object({ changes: z.array(z.object({
+const changes = z.object({ last_acked_change_seq: z.number().int().safe().nonnegative().optional(), changes: z.array(z.object({
   change_seq: z.number().int().positive().safe(),
   event_type: z.enum(["source_erased", "grant_revoked"]),
   bundle_ids: z.array(id).max(64),
@@ -126,11 +126,17 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
             const consumerId = encodeURIComponent(reference.sessionId);
             const result = changes.safeParse(await call(`/v1/changes?consumer_id=${consumerId}&limit=1`,
               scope, account.cleanupToken, stop.signal));
-            const change = result.success ? result.data.changes[0] : undefined;
-            if (!change || stop.signal.aborted) continue;
-            const receipt = await store.clearProtectedEvidence({ ...scope, ...reference, throughSeq: change.change_seq });
+            if (!result.success || stop.signal.aborted) continue;
+            const change = result.data.changes[0];
+            const acknowledged = result.data.last_acked_change_seq ?? 0;
+            // The database may have been restored from before a cleanup already acknowledged
+            // by Memory. Reapply the local scrub without advancing or resending that ACK.
+            if (!change && acknowledged <= (reference.cleanupThroughSeq ?? 0)) continue;
+            const throughSeq = change?.change_seq ?? acknowledged;
+            const receipt = await store.clearProtectedEvidence({ ...scope, ...reference, throughSeq });
             if (!receipt || stop.signal.aborted) continue;
             if (!await settle(scope, reference.sessionId, reference.turnId, stop.signal) || stop.signal.aborted) continue;
+            if (!change) continue;
             // An unknown ACK is safe to replay after restart with the original local receipt.
             await call(`/v1/consumers/${consumerId}:ack`, scope, account.cleanupToken, stop.signal, {
               key: `ack-${reference.sessionId}-${receipt.throughSeq}`,

@@ -7,7 +7,7 @@ import { advanceSessionAuthorityBinding, captureSessionAuthorityBindingCommand,
 import { MysqlSessionAuthority, installSessionAuthorityPoolGuard, ownSessionAuthorityMysqlTransport, rollbackSessionAuthorityTransaction, releaseSessionAuthorityConnection } from "./session-authority.js";
 import { captureSessionWriteAdmission, captureSessionLeaseProof, transferSessionWriteAdmission, SessionAuthorityError, type SessionLeaseProof } from "../session-authority.js";
 import {
-  fenceClearedProtectedEvidence, protectedEvidenceCleanupPlan, protectedEvidenceLifecycleTurn, redactProtectedEvidenceTurn,
+  cleanupReceipt, fenceClearedProtectedEvidence, protectedEvidenceCleanupPlan, protectedEvidenceLifecycleTurn, redactProtectedEvidenceTurn,
   type ProtectedEvidenceCleanupInput, type ProtectedEvidenceSessionScope, type ProtectedEvidenceSessionRef,
 } from "../protected-evidence-cleanup.js";
 import { SESSION_AUTHORITY_MIGRATION, loadActiveSessionAuthorityBinding, assertSessionAuthorityRuntimeConnection,
@@ -39482,9 +39482,10 @@ export class MysqlSessionStore implements
       [scope.tenantId, scope.userId, scope.agentId, scope.agentVersion, scope.tenantId, scope.userId, scope.agentId,
         `$.${protectedEvidenceLifecycleMetadataKey}`, opts.cursor ?? null, opts.cursor ?? null, opts.limit + 1]);
     const data = rows.slice(0, opts.limit).map(row => {
-      const turnId = protectedEvidenceLifecycleTurn(parse<Session["metadata"]>(row.metadata));
+      const metadata = parse<Session["metadata"]>(row.metadata);
+      const turnId = protectedEvidenceLifecycleTurn(metadata);
       if (!turnId) throw new Error("protected evidence session binding is missing");
-      return { sessionId: String(row.session_id), turnId };
+      return { sessionId: String(row.session_id), turnId, cleanupThroughSeq: cleanupReceipt(metadata)?.throughSeq };
     });
     return { data, nextCursor: rows.length > opts.limit ? (data.at(-1)?.sessionId ?? null) : null };
   }

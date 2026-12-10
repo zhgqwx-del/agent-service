@@ -1,6 +1,6 @@
 import { MemorySessionAuthority } from "./memory-session-authority.js";
 import {
-  fenceClearedProtectedEvidence, protectedEvidenceCleanupPlan, protectedEvidenceLifecycleTurn, redactProtectedEvidenceTurn,
+  cleanupReceipt, fenceClearedProtectedEvidence, protectedEvidenceCleanupPlan, protectedEvidenceLifecycleTurn, redactProtectedEvidenceTurn,
   type ProtectedEvidenceCleanupInput, type ProtectedEvidenceSessionScope, type ProtectedEvidenceSessionRef,
 } from "./protected-evidence-cleanup.js";
 import { captureSessionWriteAdmission, transferSessionWriteAdmission, SessionAuthorityError, type SessionLeaseProof } from "./session-authority.js";
@@ -26966,7 +26966,7 @@ export class MemorySessionStore implements SessionStore, LifecycleOutboxStore, B
       if (session.tenantId !== scope.tenantId || session.userId !== scope.userId
         || session.agentId !== scope.agentId || session.agentVersion !== scope.agentVersion) continue;
       const turnId = protectedEvidenceLifecycleTurn(session.metadata);
-      if (turnId) sessions.push({ sessionId: session.id, turnId });
+      if (turnId) sessions.push({ sessionId: session.id, turnId, cleanupThroughSeq: cleanupReceipt(session.metadata)?.throughSeq });
     }
     return paginate(sessions, (session) => session.sessionId, opts.cursor, opts.limit, "desc");
   }

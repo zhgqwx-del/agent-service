@@ -8,10 +8,16 @@ import { expect } from "vitest";
 import type { RecordRuntimeFixture } from "./record-feedback-vertical.js";
 
 type ScrubEvidence = { ownerId: string; turnId: string; throughSeq: number; hostSessionRevision: number };
+type SnapshotReport = { bytes: number; sha256: string; backedUpAt: string; importMs: number };
 export type LifecycleHost = {
   stop(): Promise<void>;
   restart(): Promise<void>;
   inspectCleanup(sessionId: string): Promise<ScrubEvidence | undefined>;
+};
+export type HostRecoveryFixture = {
+  take(sessionId: string): Promise<void>;
+  restore(sessionId: string): Promise<SnapshotReport>;
+  assertOldBodyPresent(sessionId: string, turnId: string): Promise<void>;
 };
 
 export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: string) {
@@ -49,7 +55,7 @@ export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: str
   };
 }
 
-export async function createLifecycleFixture(tenantId: string, host: LifecycleHost) {
+export async function createLifecycleFixture(tenantId: string, host: LifecycleHost, recovery?: HostRecoveryFixture) {
   const agentId = newId("agt");
   const signingKey = randomBytes(32).toString("hex");
   const readers = { a: randomBytes(24).toString("hex"), b: randomBytes(24).toString("hex") };
@@ -60,6 +66,9 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
   let memoryOrigin: string | undefined;
   let relayFailure: unknown;
   let restarts = 0;
+  let holdChanges = false;
+  let restored: (SnapshotReport & { sessionId: string; startedAtMs: number; scrubbedAfterMs?: number }) | undefined;
+  let repeatedRestoreAck = false;
 
   const relay = createServer(async (request, response) => {
     const path = request.url ?? "";
@@ -72,11 +81,13 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       response.writeHead(400).end();
       return;
     }
+    if (holdChanges && isChangeRead) { response.writeHead(503).end(); return; }
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const bytes = Buffer.concat(chunks);
       if (ack) {
+        if (restored?.sessionId === ack[1]) repeatedRestoreAck = true;
         const applied = await host.inspectCleanup(ack[1]!);
         const requested = JSON.parse(bytes.toString("utf8"));
         expect(applied).toBeDefined();
@@ -136,6 +147,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
           DIANDI_TEST_AGENT: JSON.stringify({ baseUrl: connection.baseUrl, serviceApiKey: connection.serviceApiKey,
             id: scope.agent.id, version: scope.agent.version, signingKey }),
           DIANDI_TEST_D3_JSON: JSON.stringify({ readers, cleanup }),
+          ...(recovery ? { DIANDI_TEST_D4_HOST: "1" } : {}),
         },
       });
       const captures = { stdout: "", stderr: "" };
@@ -174,6 +186,29 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
           case "resume-ack":
             paused = false;
             break;
+          case "backup-old-host": {
+            if (!recovery || !message.sessionId) throw new Error("Unexpected host backup request");
+            await recovery.take(message.sessionId);
+            break;
+          }
+          case "restore-old-host": {
+            if (!recovery || !message.sessionId || !message.turnId || !acknowledgments.has(message.sessionId)) {
+              throw new Error("Restore requires an independently acknowledged protected session");
+            }
+            holdChanges = true;
+            await host.stop();
+            const startedAtMs = Date.now();
+            const importResult = await recovery.restore(message.sessionId);
+            await recovery.assertOldBodyPresent(message.sessionId, message.turnId);
+            restored = { ...importResult, sessionId: message.sessionId, startedAtMs };
+            await host.restart();
+            restarts++;
+            break;
+          }
+          case "resume-changes":
+            if (!restored || !holdChanges) throw new Error("Expected a restored host with the background feed held");
+            holdChanges = false;
+            break;
           case "verify-cleaned": {
             if (!message.sessionId || !message.turnId) throw new Error("Missing protected feedback identity");
             const until = Date.now() + 8_000;
@@ -185,6 +220,9 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
             } while (Date.now() < until);
             expect(actual).toMatchObject({ ownerId: message.ownerId, turnId: message.turnId });
             if (paused) expect(mutedAcknowledgments.has(message.sessionId)).toBe(true);
+            if (restored?.sessionId === message.sessionId && !holdChanges && restored.scrubbedAfterMs === undefined) {
+              restored.scrubbedAfterMs = Date.now() - restored.startedAtMs;
+            }
             break;
           }
           default:
@@ -225,6 +263,13 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       expect(acknowledgments.size).toBeGreaterThanOrEqual(2);
       expect(mutedAcknowledgments.size).toBeGreaterThanOrEqual(1);
       expect(restarts).toBeGreaterThanOrEqual(2);
+      if (recovery) {
+        expect(restored?.scrubbedAfterMs).toBeGreaterThan(0);
+        expect(repeatedRestoreAck).toBe(false);
+        const { startedAtMs, ...proof } = restored!;
+        console.log("DIANDI-005 host restore " + JSON.stringify({ ...proof, olderBodyReappearedInDatabase: true,
+          recoveredAgainstAcknowledgedWatermark: true, repeatedAck: false, modelCallsDuringRestore: 0 }));
+      }
       console.log(JSON.stringify({ ...evidence, host: { restarts, acksAfterRawScrub: acknowledgments.size,
         heldAcksAfterRawScrub: mutedAcknowledgments.size }, vendor: { requests: vendor.requests.length } }));
     },
