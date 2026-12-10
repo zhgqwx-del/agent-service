@@ -91,6 +91,9 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
   const h5Preparations: H5Preparation[] = [];
   const weightPreparations: { ownerId: string | string[] | undefined; payload: unknown }[] = [];
   const preparedHistoryByQuestion = new Map<string, PreparedHistoryItem[]>();
+  const managedRetrieval = process.env.DIANDI_FIXTURE_RETRIEVAL_INDEX === "1";
+  const retrievalGenerations = new Set<string>();
+  let managedPreparations = 0;
   let h5PreparationBarrier: PromiseWithResolvers<ImportedCurrentSource> | undefined;
   let preparationsAfterImport = 0;
 
@@ -99,8 +102,9 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
     const url = new URL(path, "http://127.0.0.1");
     const ack = /^\/v1\/consumers\/([A-Za-z0-9._:-]+):ack$/.exec(url.pathname);
     const isChangeRead = request.method === "GET" && url.pathname === "/v1/changes";
-    const isH5Prepare = viaH5 && request.method === "POST" && url.pathname === "/v1/context:prepare";
-    const isWeightPrepare = weightReview && request.method === "POST" && url.pathname === "/v1/context:prepare";
+    const isPrepare = request.method === "POST" && url.pathname === "/v1/context:prepare";
+    const isH5Prepare = viaH5 && isPrepare;
+    const isWeightPrepare = weightReview && isPrepare;
     const isControlPost = request.method === "POST" && (ack || ["/v1/context:prepare", "/v1/bundles:validate",
       "/v1/consumers:register", "/v1/consumers:heartbeat"].includes(url.pathname));
     if (!memoryOrigin || url.origin !== "http://127.0.0.1" || (!isChangeRead && !isControlPost)) {
@@ -156,15 +160,25 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
         ...(request.method === "POST" ? { body: bytes } : {}), signal: AbortSignal.timeout(3_000), redirect: "error" });
       if (ack && result.ok) acknowledgments.add(ack[1]!);
       const responseBody = await result.text();
-      if (answerAbstention && question && result.ok) {
-        const { items } = JSON.parse(JSON.parse(responseBody).canonical_injection) as { items: PreparedHistoryItem[] };
-        preparedHistoryByQuestion.set(question, items);
+      if (isPrepare && result.ok && (managedRetrieval || (answerAbstention && question))) {
+        const prepared = JSON.parse(responseBody);
+        if (managedRetrieval) {
+          const generation = prepared.coverage?.index_generation;
+          if (typeof generation !== "string" || !generation) throw new Error("Expected a managed retrieval generation on context preparation");
+          retrievalGenerations.add(generation);
+          managedPreparations++;
+        }
+        if (answerAbstention && question) {
+          const { items } = JSON.parse(prepared.canonical_injection) as { items: PreparedHistoryItem[] };
+          preparedHistoryByQuestion.set(question, items);
+        }
       }
       response.writeHead(result.status, { "content-type": "application/json" }).end(responseBody);
     } catch (error) {
       // Memory is deliberately stopped during the restart scenario. A failed ordering
       // assertion is evidence failure even if the worker subsequently retries.
-      if (isH5Prepare || isWeightPrepare || (ack && error instanceof Error && error.name === "AssertionError")) relayFailure ??= error;
+      if (isH5Prepare || isWeightPrepare || (managedRetrieval && isPrepare)
+        || (ack && error instanceof Error && error.name === "AssertionError")) relayFailure ??= error;
       response.writeHead(503).end();
     }
   });
@@ -206,6 +220,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
           ...(answerEvaluation ? { DIANDI_TEST_D8_ANSWERS: "1" } : {}),
           ...(answerAbstention ? { DIANDI_TEST_D9_ABSTENTION: "1" } : {}),
           ...(weightReview ? { DIANDI_TEST_D10_REPLY: weightReviewReply } : {}),
+          ...(managedRetrieval ? { DIANDI_FIXTURE_RETRIEVAL_INDEX: "1" } : {}),
         },
       });
       const captures = { stdout: "", stderr: "" };
@@ -326,6 +341,13 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const output = captures.stdout.split("\n").filter(line => line.startsWith(prefix));
       expect(output).toHaveLength(1);
       const evidence = JSON.parse(output[0]!.slice(prefix.length));
+      if (managedRetrieval) {
+        expect(managedPreparations).toBeGreaterThan(0);
+        expect(retrievalGenerations.size).toBe(1);
+        const scenario = weightReview ? "DIANDI-010" : answerAbstention ? "DIANDI-009" : label;
+        console.log("DIANDI-016 managed Agent prepares " + JSON.stringify({ scenario,
+          prepared: managedPreparations, generations: [...retrievalGenerations] }));
+      }
       expect(vendor.requests).toHaveLength(vendorReplies.length);
       const ordinaryIndex = answerEvaluation ? 2 : 1;
       const revokeIndex = ordinaryIndex + 1;
