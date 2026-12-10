@@ -19,6 +19,12 @@ export type HostRecoveryFixture = {
   restore(sessionId: string): Promise<SnapshotReport>;
   assertOldBodyPresent(sessionId: string, turnId: string): Promise<void>;
 };
+type H5Preparation = {
+  ownerId: string | string[] | undefined;
+  currentInput: { source_id: string; source_group_id: string; text?: string };
+  timeBasis: string;
+};
+type ImportedCurrentSource = { sourceId: string; sourceGroupId: string; scope: string };
 
 export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: string) {
   const child = spawn(process.execPath, ["--import", "tsx", "apps/agent-runner/src/main.ts"], {
@@ -55,7 +61,8 @@ export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: str
   };
 }
 
-export async function createLifecycleFixture(tenantId: string, host: LifecycleHost, recovery?: HostRecoveryFixture) {
+export async function createLifecycleFixture(tenantId: string, host: LifecycleHost,
+  { recovery, viaH5 = false }: { recovery?: HostRecoveryFixture; viaH5?: boolean } = {}) {
   const agentId = newId("agt");
   const signingKey = randomBytes(32).toString("hex");
   const readers = { a: randomBytes(24).toString("hex"), b: randomBytes(24).toString("hex") };
@@ -69,12 +76,16 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
   let holdChanges = false;
   let restored: (SnapshotReport & { sessionId: string; startedAtMs: number; scrubbedAfterMs?: number }) | undefined;
   let repeatedRestoreAck = false;
+  const h5Preparations: H5Preparation[] = [];
+  let h5PreparationBarrier: PromiseWithResolvers<ImportedCurrentSource> | undefined;
+  let preparationsAfterImport = 0;
 
   const relay = createServer(async (request, response) => {
     const path = request.url ?? "";
     const url = new URL(path, "http://127.0.0.1");
     const ack = /^\/v1\/consumers\/([A-Za-z0-9._:-]+):ack$/.exec(url.pathname);
     const isChangeRead = request.method === "GET" && url.pathname === "/v1/changes";
+    const isH5Prepare = viaH5 && request.method === "POST" && url.pathname === "/v1/context:prepare";
     const isControlPost = request.method === "POST" && (ack || ["/v1/context:prepare", "/v1/bundles:validate",
       "/v1/consumers:register", "/v1/consumers:heartbeat"].includes(url.pathname));
     if (!memoryOrigin || url.origin !== "http://127.0.0.1" || (!isChangeRead && !isControlPost)) {
@@ -86,6 +97,21 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const bytes = Buffer.concat(chunks);
+      if (isH5Prepare) {
+        const input = JSON.parse(bytes.toString("utf8"));
+        const preparation = { ownerId: request.headers["x-diandi-expected-owner"], currentInput: input.current_input, timeBasis: input.time_basis };
+        h5Preparations.push(preparation);
+        const barrier = h5PreparationBarrier;
+        if (barrier) {
+          // The sibling first observes the actual Outbox source as applied. Only then send prepare to Memory.
+          const imported = await Promise.race([barrier.promise, delay(1_800, undefined, { ref: false })]);
+          if (!imported) throw new Error("The current H5 source was not confirmed before prepare");
+          expect(preparation.ownerId).toBe(imported.scope);
+          expect(preparation.currentInput).toMatchObject({ source_id: imported.sourceId, source_group_id: imported.sourceGroupId });
+          h5PreparationBarrier = undefined;
+          preparationsAfterImport++;
+        }
+      }
       if (ack) {
         if (restored?.sessionId === ack[1]) repeatedRestoreAck = true;
         const applied = await host.inspectCleanup(ack[1]!);
@@ -111,9 +137,9 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       if (ack && result.ok) acknowledgments.add(ack[1]!);
       response.writeHead(result.status, { "content-type": "application/json" }).end(await result.text());
     } catch (error) {
-      // Memory is deliberately stopped during the restart scenario. A failed ACK order
+      // Memory is deliberately stopped during the restart scenario. A failed ordering
       // assertion is evidence failure even if the worker subsequently retries.
-      if (ack && error instanceof Error && error.name === "AssertionError") relayFailure ??= error;
+      if (isH5Prepare || (ack && error instanceof Error && error.name === "AssertionError")) relayFailure ??= error;
       response.writeHead(503).end();
     }
   });
@@ -148,6 +174,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
             id: scope.agent.id, version: scope.agent.version, signingKey }),
           DIANDI_TEST_D3_JSON: JSON.stringify({ readers, cleanup }),
           ...(recovery ? { DIANDI_TEST_D4_HOST: "1" } : {}),
+          ...(viaH5 ? { DIANDI_TEST_D7_H5: "1" } : {}),
         },
       });
       const captures = { stdout: "", stderr: "" };
@@ -158,7 +185,11 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
         child.once("error", reject);
       });
       let checkpointFailure: unknown;
-      type Checkpoint = { kind?: string; value?: string; sessionId?: string; turnId?: string; ownerId?: string };
+      let h5SavedOnly = false;
+      type Checkpoint = {
+        kind?: string; value?: string; sessionId?: string; turnId?: string; ownerId?: string;
+        sourceId?: string; sourceGroupId?: string; scope?: string;
+      };
       async function checkpoint(message: Checkpoint) {
         switch (message.kind) {
           case "memory": {
@@ -167,6 +198,26 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
             expect(local.hostname).toBe("127.0.0.1");
             expect(local.origin).toBe(message.value);
             memoryOrigin = local.origin;
+            break;
+          }
+          case "h5-saved-only":
+            expect(viaH5).toBe(true);
+            expect(h5SavedOnly).toBe(false);
+            expect(vendor.ioSnapshot.requests).toBe(0);
+            expect(h5Preparations).toEqual([]);
+            h5SavedOnly = true;
+            break;
+          case "hold-h5-prepare":
+            expect(viaH5).toBe(true);
+            expect(h5PreparationBarrier).toBeUndefined();
+            h5PreparationBarrier = Promise.withResolvers<ImportedCurrentSource>();
+            break;
+          case "release-h5-prepare": {
+            const { sourceId, sourceGroupId, scope } = message;
+            if (!h5PreparationBarrier || !sourceId || !sourceGroupId || (scope !== "owner-a" && scope !== "owner-b")) {
+              throw new Error("Missing H5 prepare barrier or imported source identity");
+            }
+            h5PreparationBarrier.resolve({ sourceId, sourceGroupId, scope });
             break;
           }
           case "owner-session":
@@ -253,7 +304,8 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
         return JSON.parse(content!.slice(label.length)) as { items: { source_refs: { source_id: string }[]; content: unknown }[] };
       }
       expect(JSON.stringify(history(0))).toContain('"value":"631"');
-      expect(JSON.stringify(history(1))).not.toContain('"value":"631"');
+      // D7 saves another 631 mL entry as its current input. That separate entry survives the erase.
+      if (!viaH5) expect(JSON.stringify(history(1))).not.toContain('"value":"631"');
       expect(JSON.stringify(history(2))).toContain('"value":"752"');
       const sources = (index: number) => history(index).items.flatMap(item => item.source_refs.map(ref => ref.source_id));
       expect(sources(0)).toEqual([evidence.AC01.sourceId]);
@@ -263,6 +315,28 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       expect(sources(1)).not.toContain(evidence.AC01.sourceId);
       expect(sources(2)).toContain(evidence.AC02.sourceId);
       expect(sources(2)).not.toContain(evidence.AC01.sourceId);
+      if (viaH5) {
+        expect(h5SavedOnly).toBe(true);
+        expect(preparationsAfterImport).toBe(2);
+        expect(h5PreparationBarrier).toBeUndefined();
+        const h5 = evidence.DIANDI007;
+        expect(h5).toMatchObject({
+          unitSourceId: evidence.AC01.sourceId, dateSourceId: evidence.AC02.sourceId,
+          oldFeedbackHiddenAfterErase: true, oldFeedbackHiddenAfterRevoke: true, currentInputExclusionVerified: true,
+        });
+        const sourceIds = [h5.unitSourceId, h5.dateSourceId, h5.foreignSourceId, h5.currentUnitSourceId, h5.currentDateSourceId];
+        for (const sourceId of sourceIds) expect(sourceId).toMatch(/^[0-9a-f-]{36}$/);
+        expect(new Set(sourceIds).size).toBe(sourceIds.length);
+        expect(sources(2)).toEqual([h5.dateSourceId]);
+        expect(h5Preparations).toHaveLength(3);
+        const [unitPrepare, ordinaryPrepare, datePrepare] = h5Preparations;
+        expect(unitPrepare).toMatchObject({ ownerId: "owner-a", timeBasis: "recorded_at",
+          currentInput: { source_id: h5.currentUnitSourceId, source_group_id: expect.any(String), text: expect.stringContaining("0.631") } });
+        expect(ordinaryPrepare?.currentInput.text).toBeUndefined();
+        expect(datePrepare).toMatchObject({ ownerId: "owner-b", timeBasis: "occurred",
+          currentInput: { source_id: h5.currentDateSourceId, source_group_id: expect.any(String), text: expect.stringContaining("2026年11月24日") } });
+        expect(JSON.stringify(vendor.requests[2]!.body)).not.toContain(datePrepare!.currentInput.text!);
+      }
       expect(acknowledgments.size).toBeGreaterThanOrEqual(2);
       expect(mutedAcknowledgments.size).toBeGreaterThanOrEqual(1);
       expect(restarts).toBeGreaterThanOrEqual(2);
@@ -273,7 +347,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
         console.log("DIANDI-005 host restore " + JSON.stringify({ ...proof, olderBodyReappearedInDatabase: true,
           recoveredAgainstAcknowledgedWatermark: true, repeatedAck: false, modelCallsDuringRestore: 0 }));
       }
-      console.log(JSON.stringify({ ...evidence, host: { restarts, acksAfterRawScrub: acknowledgments.size,
+      console.log(JSON.stringify({ ...evidence, ...(viaH5 ? { preparationsAfterImport } : {}), host: { restarts, acksAfterRawScrub: acknowledgments.size,
         heldAcksAfterRawScrub: mutedAcknowledgments.size }, vendor: { requests: vendor.requests.length } }));
     },
   };

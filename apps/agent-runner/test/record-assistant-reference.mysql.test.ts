@@ -80,12 +80,14 @@ const diandi002 = process.env.AGENT_SERVICE_DIANDI_002 === "1";
 const diandi003 = process.env.AGENT_SERVICE_DIANDI_003 === "1";
 const diandi004 = process.env.AGENT_SERVICE_DIANDI_004 === "1";
 const diandi005 = process.env.AGENT_SERVICE_DIANDI_005 === "1";
+const diandi007 = process.env.AGENT_SERVICE_DIANDI_007 === "1";
+const lifecycle = diandi004 || diandi005 || diandi007;
 const suite = process.env.AGENT_SERVICE_INTEGRATION ? describe : describe.skip;
 function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
   it(name, async context => {
     const base = fixtureBases(), suffix = randomBytes(12).toString("hex");
     const database = `agent_service_record_test_${suffix}`, prefix = `record_reference_test_${suffix}`, mysqlUrl = at(base.sql, database);
-    const owner = diandi002 || diandi003 || diandi004 || diandi005 ? { tenantId: "fixture-tenant", userId: "owner-a" }
+    const owner = diandi002 || diandi003 || lifecycle ? { tenantId: "fixture-tenant", userId: "owner-a" }
       : { tenantId: "record-reference-tenant", userId: "alice" };
     const key = `record-reference-${randomBytes(24).toString("hex")}`, providerKey = "record-reference-fake-key";
     const internalToken = randomBytes(32).toString("hex"), master = randomBytes(32).toString("hex");
@@ -184,7 +186,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
         ...(history ? { RUNNER_DIANDI_HISTORY_JSON: history.config } : {}),
       });
       const startBoundRunner = () => start(() => startRunner(runnerEnvironment()), value => { runner = value; });
-      if (diandi004 || diandi005) {
+      if (lifecycle) {
         const backup = diandi005 ? makeHydrationHostBackup(base.sql, database, scratch) : undefined;
         history = await createLifecycleFixture(owner.tenantId, {
           async stop() {
@@ -235,7 +237,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
             const eventBodies = JSON.stringify(events);
             expect(eventBodies).not.toContain("diandi004-a-before-erase");
             expect(eventBodies).not.toContain("diandi004-b-before-revoke");
-            expect(eventBodies).not.toMatch(/"amount":"(?:432|514)"/);
+            expect(eventBodies).not.toMatch(diandi007 ? /"amount":"(?:631|514)"/ : /"amount":"(?:432|514)"/);
             const hotEvents = JSON.stringify(await redis!.xrange(redisSessionKeys(sessionId, prefix).stream, "-", "+"));
             expect(hotEvents).not.toContain("item/completed");
             expect(hotEvents).not.toContain("diandi004-a-before-erase");
@@ -243,14 +245,17 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
             return { ownerId: String(row?.user_id), turnId, throughSeq: Number(durable.throughSeq),
               hostSessionRevision: Number(durable.hostSessionRevision) };
           },
-        }, backup && {
-          ...backup,
-          async assertOldBodyPresent(sessionId, turnId) {
-            const [rows] = await admin!.query<RowDataPacket[]>(`SELECT body FROM \`${database}\`.items WHERE session_id=? AND turn_id=?`, [sessionId, turnId]);
-            expect(JSON.stringify(rows)).toContain("diandi004-a-before-erase");
-            const [sessions] = await admin!.query<RowDataPacket[]>(`SELECT metadata FROM \`${database}\`.sessions WHERE session_id=?`, [sessionId]);
-            expect(sessions).toHaveLength(1);
-            expect(sessions[0]?.metadata?.__protectedEvidenceCleanup).toBeUndefined();
+        }, {
+          viaH5: diandi007,
+          recovery: backup && {
+            ...backup,
+            async assertOldBodyPresent(sessionId, turnId) {
+              const [rows] = await admin!.query<RowDataPacket[]>(`SELECT body FROM \`${database}\`.items WHERE session_id=? AND turn_id=?`, [sessionId, turnId]);
+              expect(JSON.stringify(rows)).toContain("diandi004-a-before-erase");
+              const [sessions] = await admin!.query<RowDataPacket[]>(`SELECT metadata FROM \`${database}\`.sessions WHERE session_id=?`, [sessionId]);
+              expect(sessions).toHaveLength(1);
+              expect(sessions[0]?.metadata?.__protectedEvidenceCleanup).toBeUndefined();
+            },
           },
         });
       }
@@ -348,6 +353,10 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
 
 // The synthetic App runs through the same real router and runner listeners as DIANDI.
 suite("record assistant reference through real router/Pi/MySQL/Redis", () => {
+  if (diandi007) {
+    recordRuntimeTest("DIANDI-007 Chat H5 recalls scoped drinking history and hides deleted or revoked feedback", undefined, 160_000);
+    return;
+  }
   if (diandi005) {
     recordRuntimeTest("DIANDI-005 AC04 recovers an acknowledged cleanup from an older MySQL dump", undefined, 160_000);
     return;

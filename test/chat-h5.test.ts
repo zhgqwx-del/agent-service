@@ -7,7 +7,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 type Json = Record<string, unknown>;
 type Proxy = { server: Server; url: string; close(): Promise<void> };
-let chat: { createChatH5Server(options: { configPath: string; port: number }): Promise<Proxy> };
+let chat: { createChatH5Server(options: { configPath: string; recordConfigPath?: string; port: number }): Promise<Proxy> };
 beforeAll(async () => {
   chat = await import(new URL("../scripts/ops/chat-h5.mjs", import.meta.url).href) as typeof chat;
 });
@@ -123,8 +123,8 @@ async function fixture(hook?: Hook, start = true) {
   const f = { dir, configPath, values, upstreamUrl, requests, errors, turns, items, session,
     get url() { if (!proxy) throw new Error("proxy not started"); return proxy.url; },
     get server() { if (!proxy) throw new Error("proxy not started"); return proxy.server; },
-    async start(path = configPath) {
-      proxy = await chat.createChatH5Server({ configPath: path, port: 0 });
+    async start(path = configPath, recordConfigPath?: string) {
+      proxy = await chat.createChatH5Server({ configPath: path, recordConfigPath, port: 0 });
       const bootstrap = await browserRequest(proxy.url, "/api/config", "GET", "", { token: false });
       expect(bootstrap.status).toBe(200); token = String((bootstrap.body as Json).csrfToken);
       expect(token).not.toBe("undefined"); expect(token.length).toBeGreaterThanOrEqual(24); return proxy;
@@ -224,6 +224,48 @@ describe("local H5 chat HTTP boundary", () => {
       expect(captured.headers.authorization).toBe(`Bearer ${SECRET}`); expect(captured.headers["x-user-id"]).toBe(USER);
       expect(captured.headers.cookie).toBeUndefined(); expect(captured.headers["x-forwarded-for"]).toBeUndefined();
       expect(captured.headers["x-chat-token"]).toBeUndefined(); expect(response.text).not.toContain(SECRET);
+    } finally { await f.close(); }
+  });
+
+  it("forwards only a bounded opt-in hydration query and uses the configured RecordService identity", async () => {
+    const key = "00000000-0000-4000-8000-000000000001";
+    const path = `/api/diandi/drinks/${key}`, upstreamPath = `/v1/drink-feedback/${key}`;
+    const recordToken = "fixture.record-owner.signature";
+    const f = await fixture((incoming, response) => {
+      if (incoming.url !== upstreamPath) return false;
+      json(response, 200, { receipt: { status: "committed", operation_id: "operation", record_id: "record", record_version: 1 },
+        record: { record_id: "record", record_version: 1, amount: "300", unit: "ml" }, feedback: { status: "skipped" } });
+      return true;
+    }, false);
+    try {
+      const recordConfigPath = join(f.dir, "record.json");
+      await writeFile(recordConfigPath, JSON.stringify({ BASE_URL: f.upstreamUrl, USER_TOKEN: recordToken }), { mode: 0o600 });
+      await f.start(f.configPath, recordConfigPath);
+      const body = { amount: "300", occurred_at: "2026-12-09T12:00:00Z", timezone: "UTC", requested: true };
+      const oversized = "水".repeat(1366), withinLimit = "水".repeat(1365) + "a";
+      for (const rejected of [
+        { ...body, requested: false, history_query: "水" }, { ...body, history_query: "　" },
+        { ...body, history_query: null }, { ...body, history_query: oversized },
+        { ...body, history_query: "水", about_entity_id: "other-owner" },
+      ]) {
+        expect(await f.call(path, "POST", { body: rejected })).toMatchObject({ status: 400 });
+      }
+      expect(f.requests.filter(value => value.path === upstreamPath)).toHaveLength(0);
+
+      for (const accepted of [{ ...body, requested: false }, body, { ...body, history_query: withinLimit }]) {
+        const response = await f.call(path, "POST", { body: accepted,
+          headers: { Authorization: "Bearer browser-identity", "X-User-Id": "other-owner", Cookie: "from=browser" } });
+        expect(response.status).toBe(200);
+        expect(response.headers["cache-control"]).toBe("no-store");
+        expect(response.text).not.toContain(recordToken);
+        const captured = f.requests.at(-1)!;
+        expect(captured).toMatchObject({ path: upstreamPath, body: accepted, headers: { authorization: `Bearer ${recordToken}` } });
+        expect(captured.headers["x-user-id"]).toBeUndefined();
+        expect(captured.headers.cookie).toBeUndefined();
+      }
+      expect((await f.call(path)).status).toBe(200);
+      expect(f.requests.at(-1)).toMatchObject({ method: "GET", path: upstreamPath });
+      expect(f.requests.at(-1)?.body).toBeUndefined();
     } finally { await f.close(); }
   });
 
