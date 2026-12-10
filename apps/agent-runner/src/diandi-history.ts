@@ -27,7 +27,10 @@ const historyQuery = z.object({
   answerFields: z.array(answerField).min(1).max(2)
     .refine(fields => new Set(fields).size === fields.length).optional(),
 }).strict();
-const descriptor = z.object({ entityId: id, sourceId: id, sourceGroupId: id, signature: digest, historyQuery: historyQuery.optional() }).strict();
+const descriptor = z.object({
+  entityId: id, sourceId: id, sourceGroupId: id, signature: digest, historyQuery: historyQuery.optional(),
+  weightReview: z.object({ sourceVersion: z.number().int().positive().safe() }).strict().optional(),
+}).strict();
 const bundle = z.object({
   bundle_id: id,
   bundle_kind: z.literal("context"),
@@ -56,6 +59,18 @@ const occurrencePoint = z.object({
   time_precision: z.enum(["minute", "second"]),
   occurred_from: z.string().datetime({ offset: true }),
   timezone: z.string().min(1).max(64),
+});
+const weightEvidence = z.object({
+  authority_kind: z.literal("external_committed"),
+  usage: z.literal("historical_context_only"),
+  source_refs: z.tuple([z.object({ source_id: id, source_version: z.number().int().positive().safe() })]),
+  content: z.object({ structured: z.object({
+    schema_id: z.literal("health.weight"), schema_version: z.literal(1),
+    data: z.object({
+      unit: z.literal("kg"), measurement_method: z.literal("user_reported"),
+      value: z.string().regex(/^\d+(?:\.\d{1,4})?$/).refine(value => Number(value) > 0 && Number(value) <= 2000),
+    }),
+  }) }),
 });
 const validation = z.object({
   results: z.tuple([z.object({ bundle_id: id, status: z.string() })]),
@@ -205,12 +220,13 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
       const trusted = account(principal, session);
       const request = descriptor.safeParse(metadata.diandiHistory);
       if (!trusted || !request.success || !key || metadata.diandiFeedbackKey !== key) throw denied();
-      const { entityId, sourceId, sourceGroupId, signature, historyQuery } = request.data;
-      if (entityId !== trusted.entityId) throw denied();
+      const { entityId, sourceId, sourceGroupId, signature, historyQuery, weightReview } = request.data;
+      if (entityId !== trusted.entityId || (weightReview && (historyQuery || !trusted.cleanupToken))) throw denied();
       const queryFields = historyQuery ? [historyQuery.text, historyQuery.timeBasis,
         ...(historyQuery.answerFields ? [historyQuery.answerFields] : [])] : [];
+      const weightFields = weightReview ? [["health.weight", weightReview.sourceVersion]] : [];
       const expected = createHmac("sha256", signingKey)
-        .update(JSON.stringify([principal.tenantId, principal.userId, session.id, key, entityId, sourceId, sourceGroupId, ...queryFields]))
+        .update(JSON.stringify([principal.tenantId, principal.userId, session.id, key, entityId, sourceId, sourceGroupId, ...queryFields, ...weightFields]))
         .digest();
       if (!timingSafeEqual(expected, Buffer.from(signature, "hex"))) throw denied();
       return {
@@ -224,19 +240,28 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
           const result = consumer.safeParse(await call("/v1/consumers:register", principal, trusted.token, signal, {
             key: `register-${session.id}`,
             payload: { consumer_id: session.id, agent_id: session.agentId, session_id: session.id,
-              capability_profile: "local_hydration_lifecycle", lease_seconds: 120, protocol_versions: { memory_api: ["v1"] },
+              capability_profile: weightReview ? "local_weight_lifecycle" : "local_hydration_lifecycle",
+              lease_seconds: 120, protocol_versions: { memory_api: ["v1"] },
               capabilities: ["before_turn", "before_model_step", "before_response", "clear_context", "invalidate_cache", "change_ack", "persist_tool_receipts"] },
           }));
           if (!result.success || result.data.consumer_id !== session.id) throw unavailable();
         } } : {}),
         async prepare(turnId, signal) {
+          const target = weightReview && { source_id: sourceId, source_version: weightReview.sourceVersion };
+          const selection = target ? {
+            domains: ["health.weight"], max_items: 1, time_basis: "occurred",
+            current_input: { text: "回顾本人这条体重记录。" },
+            reference_source: target, read_after: { required_sources: [target] },
+          } : {
+            domains: ["hydration"], max_items: 8, time_basis: historyQuery?.timeBasis ?? "recorded_at",
+            current_input: { source_id: sourceId, source_group_id: sourceGroupId, ...(historyQuery ? { text: historyQuery.text } : {}) },
+          };
           const result = bundle.safeParse(await call("/v1/context:prepare", principal, trusted.token, signal, {
             key: `turn-context-${turnId}`, payload: {
               turn_ref: { session_id: session.id, turn_id: turnId },
               ...(trusted.cleanupToken ? { consumer_id: session.id } : {}),
               purpose: "respond_to_record", about_entity_id: entityId,
-              current_input: { source_id: sourceId, source_group_id: sourceGroupId, ...(historyQuery ? { text: historyQuery.text } : {}) },
-              domains: ["hydration"], time_basis: historyQuery?.timeBasis ?? "recorded_at", token_budget: 1_200, max_items: 8, deadline_ms: 1_800,
+              ...selection, token_budget: 1_200, deadline_ms: 1_800,
             },
           }));
           if (!result.success) throw unavailable();
@@ -248,6 +273,12 @@ export function createDiandiHistoryAdapter(raw: string | undefined, runtime: { h
           }
           const evidence = injection.safeParse(parseJson(canonical_injection));
           if (!evidence.success) throw unavailable();
+          if (target) {
+            const item = weightEvidence.safeParse(evidence.data.items[0]);
+            if (evidence.data.items.length !== 1 || evidence.data.gaps.length > 0 || !item.success) throw unavailable();
+            const [ref] = item.data.source_refs;
+            if (ref.source_id !== target.source_id || ref.source_version !== target.source_version) throw unavailable();
+          }
           if (historyQuery?.answerFields && !canAnswerHistory(historyQuery.answerFields, evidence.data, sourceId)) {
             if (!trusted.cleanupToken) throw unavailable();
             return { bundleId: bundle_id, canonicalInjection: canonical_injection, deterministicReply: "无法确定。" };

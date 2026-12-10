@@ -198,6 +198,58 @@ describe("signed historical answer fields", () => {
   });
 });
 
+describe("signed weight review", () => {
+  const owner = { tenantId, userId };
+  const weightReview = { sourceVersion: 2 };
+  const target = { source_id: sourceId, source_version: 2 };
+  const weightSignature = createHmac("sha256", Buffer.from(signingKey, "hex"))
+    .update(JSON.stringify([tenantId, userId, sessionId, feedbackKey, entityId, sourceId, sourceGroupId, ["health.weight", 2]]))
+    .digest("hex");
+  const request = { ...signed, diandiHistory: { ...signed.diandiHistory, signature: weightSignature, weightReview } };
+  const item = { authority_kind: "external_committed", usage: "historical_context_only", source_refs: [target], content: {
+    structured: { schema_id: "health.weight", schema_version: 1,
+      data: { value: "64.5", unit: "kg", measurement_method: "user_reported" } },
+  } };
+
+  it("requires a genuine signature and a registered cleanup consumer", () => {
+    const gate = lifecycleAdapter();
+    expect(gate.authorize(owner, session, request, feedbackKey).publicMetadata).toEqual({ diandiFeedbackKey: feedbackKey, diandiHistory: true });
+    expect(() => adapter().authorize(owner, session, request, feedbackKey)).toThrow();
+    expect(() => gate.authorize(owner, session, { ...request, diandiHistory: { ...request.diandiHistory, weightReview: { sourceVersion: 1 } } }, feedbackKey)).toThrow();
+    expect(() => gate.authorize({ ...owner, userId: "other" }, session, request, feedbackKey)).toThrow();
+  });
+
+  it("uses a version barrier and a scope-limited exact reference on the shared bundle API", async () => {
+    const authority = lifecycleAdapter().authorize(owner, session, request, feedbackKey);
+    const canonical = JSON.stringify({ purpose: "respond_to_record", items: [item], gaps: [] });
+    const fetch = vi.fn(async (url: URL, _request?: RequestInit) => url.pathname === "/v1/consumers:register"
+      ? Response.json({ consumer_id: sessionId, state: "ACTIVE" })
+      : Response.json({ bundle_id: "bun_weight", bundle_kind: "context",
+        bundle_hash: "sha256:" + createHash("sha256").update(canonical).digest("hex"),
+        canonical_injection: canonical, expires_at: new Date(Date.now() + 60_000).toISOString() }));
+    vi.stubGlobal("fetch", fetch);
+    await authority.register!(new AbortController().signal);
+    await expect(authority.prepare(turnId, new AbortController().signal)).resolves.toEqual({ bundleId: "bun_weight", canonicalInjection: canonical });
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({ capability_profile: "local_weight_lifecycle" });
+    const payload = JSON.parse(String(fetch.mock.calls[1]?.[1]?.body));
+    expect(payload).toMatchObject({
+      domains: ["health.weight"], time_basis: "occurred", max_items: 1, consumer_id: sessionId, current_input: { text: expect.any(String) },
+      reference_source: target, read_after: { required_sources: [target] },
+    });
+    expect(payload.current_input).not.toHaveProperty("source_id");
+  });
+
+  it.each([
+    ["stale version", { ...item, source_refs: [{ ...target, source_version: 1 }] }],
+    ["different source", { ...item, source_refs: [{ ...target, source_id: "another-source" }] }],
+    ["different domain", { ...historicalDrink, source_refs: [target] }],
+  ])("fails closed on a %s", async (_description, mismatched) => {
+    memoryContext([mismatched]);
+    const authority = lifecycleAdapter().authorize(owner, session, request, feedbackKey);
+    await expect(authority.prepare(turnId, new AbortController().signal)).rejects.toThrow("Protected history");
+  });
+});
+
 it("clears a restored host snapshot using the independently acknowledged sequence", async () => {
   const store = new MemorySessionStore();
   vi.spyOn(store, "listProtectedEvidenceSessions").mockResolvedValue({

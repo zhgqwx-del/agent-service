@@ -16,7 +16,7 @@ import { prepareMysqlRuntimeFixture, witnessAbsentMysqlFixtureDatabase } from ".
 import { verifyFirstTurnResponseLoss, verifyRecordFeedback, type RecordRuntimeFixture } from "./fixtures/record-feedback-vertical.js";
 import { verifyDiandi002, verifyDiandiH5 } from "./fixtures/diandi-002.js";
 import { createHistoryFixture } from "./fixtures/diandi-003.js";
-import { createLifecycleFixture, startLifecycleRunnerProcess } from "./fixtures/diandi-004.js";
+import { createLifecycleFixture, startLifecycleRunnerProcess, weightReviewReply } from "./fixtures/diandi-004.js";
 import { makeHydrationHostBackup } from "./fixtures/diandi-005.js";
 import { createSourceAuthorityExecutor } from "./fixtures/mysql-authority.js";
 import { startRouter } from "../../agent-router/src/main.js";
@@ -83,7 +83,8 @@ const diandi005 = process.env.AGENT_SERVICE_DIANDI_005 === "1";
 const diandi007 = process.env.AGENT_SERVICE_DIANDI_007 === "1";
 const diandi008 = process.env.AGENT_SERVICE_DIANDI_008 === "1";
 const diandi009 = process.env.AGENT_SERVICE_DIANDI_009 === "1";
-const lifecycle = diandi004 || diandi005 || diandi007 || diandi008 || diandi009;
+const diandi010 = process.env.AGENT_SERVICE_DIANDI_010 === "1";
+const lifecycle = diandi004 || diandi005 || diandi007 || diandi008 || diandi009 || diandi010;
 const suite = process.env.AGENT_SERVICE_INTEGRATION ? describe : describe.skip;
 function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixture) => Promise<void>, timeout?: number) {
   it(name, async context => {
@@ -240,12 +241,14 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
             expect(eventBodies).not.toContain("diandi004-a-before-erase");
             expect(eventBodies).not.toContain("diandi004-b-before-revoke");
             expect(eventBodies).not.toContain("diandi008-a-before-erase-amount");
+            if (diandi010) expect(eventBodies).not.toContain(weightReviewReply);
             expect(eventBodies).not.toMatch(diandi007 || diandi008 || diandi009 ? /"amount":"(?:631|670|514)"/ : /"amount":"(?:432|514)"/);
             const hotEvents = JSON.stringify(await redis!.xrange(redisSessionKeys(sessionId, prefix).stream, "-", "+"));
             expect(hotEvents).not.toContain("item/completed");
             expect(hotEvents).not.toContain("diandi004-a-before-erase");
             expect(hotEvents).not.toContain("diandi004-b-before-revoke");
             expect(hotEvents).not.toContain("diandi008-a-before-erase-amount");
+            if (diandi010) expect(hotEvents).not.toContain(weightReviewReply);
             return { ownerId: String(row?.user_id), turnId, throughSeq: Number(durable.throughSeq),
               hostSessionRevision: Number(durable.hostSessionRevision) };
           },
@@ -253,6 +256,7 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
           viaH5: diandi007 || diandi008 || diandi009,
           answerEvaluation: diandi008 || diandi009,
           answerAbstention: diandi009,
+          weightReview: diandi010,
           recovery: backup && {
             ...backup,
             async assertOldBodyPresent(sessionId, turnId) {
@@ -359,6 +363,10 @@ function recordRuntimeTest(name: string, exercise?: (runtime: RecordRuntimeFixtu
 
 // The synthetic App runs through the same real router and runner listeners as DIANDI.
 suite("record assistant reference through real router/Pi/MySQL/Redis", () => {
+  if (diandi010) {
+    recordRuntimeTest("DIANDI-010 confirmed weight correction, authorized current review and revoked feedback", undefined, 160_000);
+    return;
+  }
   if (diandi009) {
     recordRuntimeTest("DIANDI-009 Chat H5 abstains without a model when authorized hydration evidence cannot answer", undefined, 160_000);
     return;

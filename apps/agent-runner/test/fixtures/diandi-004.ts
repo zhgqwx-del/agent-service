@@ -30,6 +30,7 @@ type PreparedHistoryItem = {
   source_refs: { source_id: string }[];
   occurred?: { occurred_from?: string; time_precision?: string };
 };
+export const weightReviewReply = "diandi010 corrected weight is 64.5 kg";
 
 export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: string) {
   const child = spawn(process.execPath, ["--import", "tsx", "apps/agent-runner/src/main.ts"], {
@@ -67,8 +68,8 @@ export function startLifecycleRunnerProcess(env: NodeJS.ProcessEnv, address: str
 }
 
 export async function createLifecycleFixture(tenantId: string, host: LifecycleHost,
-  { recovery, viaH5 = false, answerEvaluation = false, answerAbstention = false }:
-  { recovery?: HostRecoveryFixture; viaH5?: boolean; answerEvaluation?: boolean; answerAbstention?: boolean } = {}) {
+  { recovery, viaH5 = false, answerEvaluation = false, answerAbstention = false, weightReview = false }:
+  { recovery?: HostRecoveryFixture; viaH5?: boolean; answerEvaluation?: boolean; answerAbstention?: boolean; weightReview?: boolean } = {}) {
   const agentId = newId("agt");
   const signingKey = randomBytes(32).toString("hex");
   const readers = { a: randomBytes(24).toString("hex"), b: randomBytes(24).toString("hex") };
@@ -83,6 +84,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
   let restored: (SnapshotReport & { sessionId: string; startedAtMs: number; scrubbedAfterMs?: number }) | undefined;
   let repeatedRestoreAck = false;
   const h5Preparations: H5Preparation[] = [];
+  const weightPreparations: { ownerId: string | string[] | undefined; payload: unknown }[] = [];
   const preparedHistoryByQuestion = new Map<string, PreparedHistoryItem[]>();
   let h5PreparationBarrier: PromiseWithResolvers<ImportedCurrentSource> | undefined;
   let preparationsAfterImport = 0;
@@ -93,6 +95,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
     const ack = /^\/v1\/consumers\/([A-Za-z0-9._:-]+):ack$/.exec(url.pathname);
     const isChangeRead = request.method === "GET" && url.pathname === "/v1/changes";
     const isH5Prepare = viaH5 && request.method === "POST" && url.pathname === "/v1/context:prepare";
+    const isWeightPrepare = weightReview && request.method === "POST" && url.pathname === "/v1/context:prepare";
     const isControlPost = request.method === "POST" && (ack || ["/v1/context:prepare", "/v1/bundles:validate",
       "/v1/consumers:register", "/v1/consumers:heartbeat"].includes(url.pathname));
     if (!memoryOrigin || url.origin !== "http://127.0.0.1" || (!isChangeRead && !isControlPost)) {
@@ -104,6 +107,9 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const bytes = Buffer.concat(chunks);
+      if (isWeightPrepare) {
+        weightPreparations.push({ ownerId: request.headers["x-diandi-expected-owner"], payload: JSON.parse(bytes.toString("utf8")) });
+      }
       let question: string | undefined;
       if (isH5Prepare) {
         const input = JSON.parse(bytes.toString("utf8"));
@@ -153,7 +159,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
     } catch (error) {
       // Memory is deliberately stopped during the restart scenario. A failed ordering
       // assertion is evidence failure even if the worker subsequently retries.
-      if (isH5Prepare || (ack && error instanceof Error && error.name === "AssertionError")) relayFailure ??= error;
+      if (isH5Prepare || isWeightPrepare || (ack && error instanceof Error && error.name === "AssertionError")) relayFailure ??= error;
       response.writeHead(503).end();
     }
   });
@@ -180,10 +186,11 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const { connection, vendor } = scope;
       const databaseUrl = process.env.RECORD_TEST_DATABASE_URL;
       if (!databaseUrl) throw new Error("Expected an isolated local PostgreSQL fixture");
-      const vendorReplies = ["diandi004-a-before-erase", ...(answerEvaluation ? ["diandi008-a-before-erase-amount"] : []),
+      const vendorReplies = weightReview ? [weightReviewReply] : ["diandi004-a-before-erase", ...(answerEvaluation ? ["diandi008-a-before-erase-amount"] : []),
         "diandi004-a-after-erase", "diandi004-b-before-revoke"];
       vendor.script(...vendorReplies.map(text => ({ text })));
-      const child = fork(new URL("../../../../../mem-you-service/apps/record-service/test/diandi-004.ts", import.meta.url), [], {
+      const childName = weightReview ? "diandi-010" : "diandi-004";
+      const child = fork(new URL(`../../../../../mem-you-service/apps/record-service/test/${childName}.ts`, import.meta.url), [], {
         silent: true, execArgv: [], signal: connection.signal, env: {
           RECORD_TEST_DATABASE_URL: databaseUrl,
           DIANDI_TEST_AGENT: JSON.stringify({ baseUrl: connection.baseUrl, serviceApiKey: connection.serviceApiKey,
@@ -193,6 +200,7 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
           ...(viaH5 ? { DIANDI_TEST_D7_H5: "1" } : {}),
           ...(answerEvaluation ? { DIANDI_TEST_D8_ANSWERS: "1" } : {}),
           ...(answerAbstention ? { DIANDI_TEST_D9_ABSTENTION: "1" } : {}),
+          ...(weightReview ? { DIANDI_TEST_D10_REPLY: weightReviewReply } : {}),
         },
       });
       const captures = { stdout: "", stderr: "" };
@@ -307,10 +315,12 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
       const exitCode = await closed;
       if (checkpointFailure) throw checkpointFailure;
       if (relayFailure) throw relayFailure;
-      if (exitCode !== 0) throw new Error(`DIANDI-004 RecordService test exited ${exitCode}:\n${captures.stdout}${captures.stderr}`);
-      const output = captures.stdout.split("\n").filter(line => line.startsWith("DIANDI-004 evidence "));
+      const label = childName.toUpperCase();
+      if (exitCode !== 0) throw new Error(`${label} RecordService test exited ${exitCode}:\n${captures.stdout}${captures.stderr}`);
+      const prefix = `${label} evidence `;
+      const output = captures.stdout.split("\n").filter(line => line.startsWith(prefix));
       expect(output).toHaveLength(1);
-      const evidence = JSON.parse(output[0]!.slice("DIANDI-004 evidence ".length));
+      const evidence = JSON.parse(output[0]!.slice(prefix.length));
       expect(vendor.requests).toHaveLength(vendorReplies.length);
       const ordinaryIndex = answerEvaluation ? 2 : 1;
       const revokeIndex = ordinaryIndex + 1;
@@ -326,7 +336,27 @@ export async function createLifecycleFixture(tenantId: string, host: LifecycleHo
         const content = messages(index).filter(message => message.role === "user").map(message => messageText(message.content))
           .find(text => text.startsWith(label));
         expect(content).toBeDefined();
-        return JSON.parse(content!.slice(label.length)) as { items: { source_refs: { source_id: string }[]; content: unknown }[] };
+        return JSON.parse(content!.slice(label.length)) as { items: { source_refs: { source_id: string; source_version: number }[]; content: unknown }[] };
+      }
+      if (weightReview) {
+        expect(evidence).toMatchObject({ originalVersion: 1, correctedVersion: 2,
+          staleEvidenceRejected: true, mirrorPendingRejected: true, foreignEvidenceDenied: true,
+          concurrentCorrectionRejected: true, revokedFeedbackUnreadable: true });
+        expect(history(0).items).toHaveLength(1);
+        expect(history(0).items[0]?.source_refs).toEqual([{ source_id: evidence.sourceId, source_version: 2 }]);
+        expect(history(0).items[0]?.content).toEqual({ structured: { schema_id: "health.weight", schema_version: 1,
+          data: { value: "64.5", unit: "kg", measurement_method: "user_reported" } } });
+        expect(messages(0).map(message => messageText(message.content)).join("\n")).not.toMatch(/"(?:value|amount)":"(?:65|68|73|555)"/);
+        expect(weightPreparations).toHaveLength(1);
+        expect(weightPreparations[0]).toMatchObject({ ownerId: "owner-a", payload: {
+          domains: ["health.weight"],
+          reference_source: { source_id: evidence.sourceId, source_version: 2 },
+          read_after: { required_sources: [{ source_id: evidence.sourceId, source_version: 2 }] },
+        } });
+        expect(acknowledgments.has(evidence.sessionId)).toBe(true);
+        expect(restarts).toBe(1);
+        console.log(JSON.stringify({ ...evidence, host: { restarts, acksAfterRawScrub: acknowledgments.size }, vendor: { requests: vendor.requests.length } }));
+        return;
       }
       expect(JSON.stringify(history(0))).toContain('"value":"631"');
       // D7 saves another 631 mL entry as its current input. That separate entry survives the erase.
