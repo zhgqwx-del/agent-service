@@ -1,4 +1,5 @@
 export * from "./types.js";
+export * from "./diandi-native-input.js";
 export * from "./skills.js";
 export * from "./mcp-registry.js";
 export * from "./tenant-webhooks.js";

@@ -184,12 +184,16 @@ import {
   INTERNAL_PROVIDER_GATEWAY_READY_PATH, INTERNAL_PROVIDER_GATEWAY_ACK_HEADER, INTERNAL_PROVIDER_GATEWAY_ACK_VALUE,
   providerGatewayIdentitiesEqual, readProviderGatewayJson,
 } from "@agent-service/protocol";
-import { resolveSseLimits, type SseResourceLimits } from "@agent-service/core";
+import { evidenceTurnId, isEvidenceLifecycleSession, resolveSseLimits, type SseResourceLimits } from "@agent-service/core";
 import { SseAdmission, sseResponse, type SsePermit } from "./sse.js";
+import type { DiandiHistoryAdapter } from "./diandi-history.js";
+import { nativeChatEvidenceRequest, type DiandiNativeInputAdapter } from "./diandi-native-input.js";
 
 export interface AppDeps {
   store: SessionStore;
   host: SessionHost;
+  diandiHistory?: DiandiHistoryAdapter;
+  diandiNativeInput?: Pick<DiandiNativeInputAdapter, "evidence">;
   providers: ProviderService;
   tools: ToolRegistry;
   /** Operator-configured anonymous MCP subset, not registration/OAuth support. */
@@ -1084,6 +1088,7 @@ export function createApp(deps: AppDeps) {
   v1.use("/sessions/:id/blobs", privateResponseHeaders);
   v1.use("/sessions/:id/blobs/:blobId", privateResponseHeaders);
   v1.use("/sessions/:id/items/:itemId/output", privateResponseHeaders);
+  v1.use("/sessions/:id/native-chat/evidence", privateResponseHeaders);
   // Erasure status is user-owned data. Install these before body limits, auth and parameter
   // validation so success and every 4xx/5xx response are forbidden from entering a cache.
   v1.use("/data-erasure-requests", privateResponseHeaders);
@@ -1343,6 +1348,22 @@ export function createApp(deps: AppDeps) {
     return c.json(await deps.store.listSessions(c.get("tenantId"), { userId: caller || q.userId, cursor: q.cursor, limit: q.limit, includeArchived: q.includeArchived }));
   });
   v1.get("/sessions/:id", async (c) => c.json(await deps.host.getSession(requireUser(c), c.req.param("id"))));
+  const nativeInput = deps.diandiNativeInput;
+  // The local evidence adapter enables this route outside the default runner API.
+  if (nativeInput) {
+    v1.post("/sessions/:id/native-chat/evidence", async (c) => {
+      const principal = requireUser(c);
+      const sessionId = c.req.param("id");
+      const session = await deps.host.getSession(principal, sessionId);
+      const input = await parse(nativeChatEvidenceRequest, await json(c));
+      const result = await nativeInput.evidence(principal, session, input, c.req.raw.signal);
+      await deps.host.getSession(principal, sessionId);
+      if (result.status === "stale") {
+        return c.json({ error: { code: "STALE_REFERENCE", message: "Native chat evidence revision is no longer current." } }, 409);
+      }
+      return c.json(result.evidence, 200);
+    });
+  }
   // Router-only, versioned destructive path. A mixed backend containing an older runner cannot
   // accidentally execute legacy public DELETE semantics because that binary does not own this path.
   v1.post("/_internal/session-tombstone/:id", async (c) => {
@@ -1363,9 +1384,11 @@ export function createApp(deps: AppDeps) {
     return c.json(await deps.host.unarchiveSession(requireUser(c), c.req.param("id")));
   });
   v1.post("/sessions/:id/resume", async (c) => {
-    const session = await deps.host.getSession(requireUser(c), c.req.param("id"));
+    const principal = requireUser(c);
+    const session = await deps.host.getSession(principal, c.req.param("id"));
     const [turns, approvals] = await Promise.all([deps.store.listTurns(session.id, { limit: 20 }), deps.store.listApprovals(session.id, { pendingOnly: true })]);
-    return c.json({ session, recentTurns: turns.data, pendingApprovalIds: approvals.map((a) => a.id), lastSeq: session.lastSeq });
+    const recentTurns = evidenceTurnId(session) ? await Promise.all(turns.data.map(turn => deps.host.projectEvidenceTurn(principal, session, turn, c.req.raw.signal))) : turns.data;
+    return c.json({ session, recentTurns, pendingApprovalIds: approvals.map((a) => a.id), lastSeq: session.lastSeq });
   });
 
   // ---------- turns ----------
@@ -1378,8 +1401,15 @@ export function createApp(deps: AppDeps) {
     const idem = turnHeaders["idempotency-key"];
     // Authorize the session before consulting replay state. Otherwise a same-tenant caller who knows
     // another user's session id and idempotency key can receive that user's completed turn.
-    if (idem) await deps.host.getSession(principal, sessionId);
+    const sessionForReplay = idem ? await deps.host.getSession(principal, sessionId) : undefined;
     const req = await parse(TurnStartRequest, await json(c));
+    let evidenceAuthority;
+    if (Object.hasOwn(req.metadata, "diandiHistory")) {
+      if (req.stream) throw new ApiError("invalid_request", "Protected feedback does not support streaming.");
+      if (!deps.diandiHistory) throw new ApiError("draining", "Protected history is unavailable.");
+      evidenceAuthority = deps.diandiHistory.authorize(principal,
+        sessionForReplay ?? await deps.host.getSession(principal, sessionId), req.metadata, idem);
+    }
     const query = await parse(StartTurnQuery, c.req.query());
     const exclude = parseExclude(query.exclude);
 
@@ -1388,7 +1418,7 @@ export function createApp(deps: AppDeps) {
     let permit: SsePermit | undefined;
     let begun: Awaited<ReturnType<SessionHost["beginTurn"]>>;
     try {
-      begun = await deps.host.beginTurn(principal, sessionId, req, { idempotencyKey: idem,
+      begun = await deps.host.beginTurn(principal, sessionId, req, { idempotencyKey: idem, evidenceAuthority,
         ...(req.stream ? { admitStream: () => {
           if (c.req.raw.signal.aborted) throw new ApiError("invalid_request", "SSE request already closed");
           permit ??= sseAdmission.acquire(principal.tenantId);
@@ -1397,7 +1427,9 @@ export function createApp(deps: AppDeps) {
     if (begun.replayed) {
       permit?.release();
       c.header("Idempotency-Replayed", "true");
-      return c.json({ turn: begun.turn }, 200);
+      const turn = evidenceTurnId(begun.session)
+        ? await deps.host.projectEvidenceTurn(principal, begun.session, begun.turn, c.req.raw.signal) : begun.turn;
+      return c.json({ turn }, 200);
     }
 
     if (!req.stream) {
@@ -1460,15 +1492,19 @@ export function createApp(deps: AppDeps) {
   });
 
   v1.get("/sessions/:id/turns", async (c) => {
-    await deps.host.getSession(requireUser(c), c.req.param("id"));
+    const principal = requireUser(c);
+    const session = await deps.host.getSession(principal, c.req.param("id"));
     const q = await parse(Pagination, c.req.query());
-    return c.json(await deps.store.listTurns(c.req.param("id"), { cursor: q.cursor, limit: q.limit, sortDirection: q.sortDirection }));
+    const page = await deps.store.listTurns(session.id, { cursor: q.cursor, limit: q.limit, sortDirection: q.sortDirection });
+    if (!evidenceTurnId(session)) return c.json(page);
+    return c.json({ ...page, data: await Promise.all(page.data.map(turn => deps.host.projectEvidenceTurn(principal, session, turn, c.req.raw.signal))) });
   });
   v1.get("/sessions/:id/turns/:turnId", async (c) => {
-    await deps.host.getSession(requireUser(c), c.req.param("id"));
-    const t = await deps.store.getTurn(c.req.param("id"), c.req.param("turnId"));
-    if (!t) throw new ApiError("not_found", "turn not found");
-    return c.json(t);
+    const principal = requireUser(c);
+    const session = await deps.host.getSession(principal, c.req.param("id"));
+    const turn = await deps.store.getTurn(session.id, c.req.param("turnId"));
+    if (!turn) throw new ApiError("not_found", "turn not found");
+    return c.json(evidenceTurnId(session) ? await deps.host.projectEvidenceTurn(principal, session, turn, c.req.raw.signal) : turn);
   });
   v1.post("/sessions/:id/turns/:turnId/interrupt", async (c) => c.json(await deps.host.interrupt(requireUser(c), c.req.param("id"), c.req.param("turnId"))));
   v1.post("/sessions/:id/turns/:turnId/steer", async (c) => {
@@ -1893,9 +1929,18 @@ export function createApp(deps: AppDeps) {
 
   // ---------- items / events ----------
   v1.get("/sessions/:id/items", async (c) => {
-    await deps.host.getSession(requireUser(c), c.req.param("id"));
+    const principal = requireUser(c);
+    const session = await deps.host.getSession(principal, c.req.param("id"));
     const q = await parse(ItemListQuery, c.req.query());
-    return c.json({ data: await deps.store.listItems(c.req.param("id"), { turnId: q.turnId, afterSeq: q.afterSeq, limit: q.limit }) });
+    const data = await deps.store.listItems(session.id, { turnId: q.turnId, afterSeq: q.afterSeq, limit: q.limit });
+    if (data.length) {
+      const current = evidenceTurnId(session) || data.every(item => item.seq <= session.lastSeq)
+        ? session : await deps.host.getSession(principal, session.id);
+      if (evidenceTurnId(current) && (isEvidenceLifecycleSession(current) || data.some(item => item.type !== "userMessage"))) {
+        await deps.host.assertEvidenceOutput(principal, current, c.req.raw.signal);
+      }
+    }
+    return c.json({ data });
   });
   v1.get("/sessions/:id/items/:itemId/output", async (c) => {
     const output = await deps.host.readItemOutput(requireUser(c), c.req.param("id"), c.req.param("itemId"));
@@ -1905,7 +1950,8 @@ export function createApp(deps: AppDeps) {
   v1.get("/sessions/:id/events", async (c) => {
     const principal = requireUser(c);
     const sessionId = c.req.param("id");
-    await deps.host.getSession(principal, sessionId);
+    const session = await deps.host.getSession(principal, sessionId);
+    if (evidenceTurnId(session)) throw new ApiError("invalid_request", "Protected feedback does not support streaming.");
     const [query, headers] = await Promise.all([
       parse(EventStreamQuery, c.req.query()),
       parse(EventStreamHeaders, { "last-event-id": c.req.header("last-event-id") }),

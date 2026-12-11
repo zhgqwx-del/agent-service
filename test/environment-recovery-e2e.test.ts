@@ -17,7 +17,7 @@ type Hooks = { beforeAction(action: string, entries: Record<string, HookEntry>):
   checkIdle(entries: Record<string, HookEntry>): Promise<boolean>; ready(name: string, entry: HookEntry): Promise<void>;
   beforeInfrastructureStop(name: string, entry: HookEntry): Promise<void>;
   afterInfrastructureStart(entries: Record<string, HookEntry>): Promise<{ redis: { runId: string } }> };
-type Driver = { setHooks(hooks: Hooks): void; detach(): void };
+type Driver = { setHooks(hooks: Hooks): void; detach(): void; waitForPendingPersistence(): Promise<void> };
 let native: { pinFile(path: string): Promise<Pin>; assertListener(port: number, pid: number): Promise<void>;
   spawnOwned(spec: { executable: Pin; args: string[]; cwd: string; env: Record<string, string>; logPath: string }): Promise<Entry>;
   stopOwned(entry: Entry): Promise<unknown>; writePrivateJson(path: string, value: unknown, options?: { createOnly?: boolean }): Promise<unknown> };
@@ -229,6 +229,8 @@ describe("H5 → OWNER IPC → native environment restart → persisted chat rec
       for (const release of releases) await writeFile(release, "fixture-exit", { mode: 0o600 });
       for (const entry of children.values()) if (entry.child.exitCode === null && entry.child.signalCode === null) entry.child.kill("SIGTERM");
       await Promise.all([...children.values()].map(entry => entry.closed));
+      // The driver queues a ledger write when each successor closes.
+      await owner?.driver.waitForPendingPersistence();
       process.umask(originalUmask); await rm(directory, { recursive: true, force: true });
     }
   }, 180_000);

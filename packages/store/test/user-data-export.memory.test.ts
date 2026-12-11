@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   emptyUsage,
+  protectedEvidenceTurnMetadataKey,
   type Approval,
   type Item,
   type Session,
@@ -569,6 +570,19 @@ describe("MemorySessionStore user data export", () => {
       snapshotAtMs: now(),
       status: "building",
     });
+  });
+
+  it("refuses snapshots for protected evidence sessions", async () => {
+    const { store } = harness();
+    const tenantId = "tenant-export-protected";
+    const userId = "user-export-protected";
+    await activatePolicy(store, tenantId);
+    await store.createSession({ ...sessionAt(tenantId, userId, BASE),
+      metadata: { [protectedEvidenceTurnMetadataKey]: newId("turn") } });
+    const request = await store.requestUserDataExport(exportInput(tenantId, userId, "protected"));
+    await expect(store.captureAndSealUserDataExportSnapshot(await claimOne(store)))
+      .rejects.toThrow("data export cannot capture protected evidence sessions");
+    expect(store.userDataExportSnapshotRecords.has(request.requestId)).toBe(false);
   });
 
   it("publishes no snapshot on serialization or final multi-map publication failure", async () => {

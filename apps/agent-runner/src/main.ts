@@ -124,6 +124,8 @@ import { createLocalFakeCredentialTargetReferenceCapture } from
 import { reconcileBlobStorageControlForRuntime } from "./blob-storage-control.js";
 import { assertBlobStorageMigrationRuntimeReady } from "./blob-storage-migration-gate.js";
 import { loadConfig } from "./config.js";
+import { createDiandiHistoryAdapter } from "./diandi-history.js";
+import { createDiandiNativeInputAdapter } from "./diandi-native-input.js";
 import { isDirectCliEntrypoint } from "./cli-entrypoint.js";
 import { RouterErasureSessionExecutor } from "./erasure-executor.js";
 import { RouterPurgePolicyEvaluationGate } from "./purge-policy-evaluation-gate.js";
@@ -273,6 +275,18 @@ export async function writeAdminBootstrapOutputFile(
 
 export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   const cfg = loadConfig(env);
+  const diandiHistory = createDiandiHistoryAdapter(cfg.RUNNER_DIANDI_HISTORY_JSON,
+    { host: cfg.RUNNER_HOST, production: cfg.NODE_ENV === "production" });
+  const diandiNativeInput = createDiandiNativeInputAdapter(cfg.RUNNER_DIANDI_NATIVE_INPUT_JSON,
+    { host: cfg.RUNNER_HOST, production: cfg.NODE_ENV === "production",
+      mysqlUrl: cfg.STORE === "mysql" ? cfg.MYSQL_URL : undefined });
+  const nativeRecoveryCheckpoint = cfg.RUNNER_DIANDI_NATIVE_RECOVERY_CHECKPOINT;
+  if (nativeRecoveryCheckpoint && !diandiNativeInput) {
+    throw new Error("Native chat recovery requires the explicit loopback MySQL development configuration");
+  }
+  if (diandiHistory && (cfg.DATA_EXPORT_REQUESTS_ENABLED || cfg.DATA_EXPORT_WORKER_ENABLED)) {
+    throw new Error("Protected history preview requires user-data export requests and worker to be disabled");
+  }
   // Read protected platform credentials before opening any runtime resource. This snapshot remains
   // runner-private; only its closed, non-secret inventory participates in fleet policy identity.
   const platformKeyPools = cfg.providerGateway.keyPoolFile ? await readProviderKeyPools(cfg.providerGateway.keyPoolFile) : undefined;
@@ -369,6 +383,21 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
       },
     );
 
+  const diandiNativeInputStore = diandiNativeInput && store instanceof MysqlSessionStore ? store : undefined;
+  if (diandiNativeInputStore) {
+    try { await diandiNativeInputStore.verifyDiandiNativeInputJournal(); }
+    catch {
+      await store.close().catch(() => {});
+      throw new Error("Native input preview requires explicit local journal preparation");
+    }
+  }
+  if (nativeRecoveryCheckpoint && diandiNativeInput && diandiNativeInputStore) {
+    try { await diandiNativeInput.recover(diandiNativeInputStore, nativeRecoveryCheckpoint); }
+    catch (error) {
+      await store.close().catch(() => {});
+      throw error;
+    }
+  }
   let tenantRestoreJournalWorker: TenantRestoreJournalPublicationWorker | undefined;
   let tenantRestoreJournalGate: RouterTenantRestoreJournalGate | undefined;
   let tenantRestoreJournalPreflight: TenantRestoreJournalPreflightSummary | undefined;
@@ -377,6 +406,8 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   let tenantTelemetryWriterRuntime: TenantTelemetryWriterRuntime | undefined;
   let providerTenantTelemetry: TenantTelemetryApplicationDualWrite | undefined;
   let tenantTelemetryRetryTimer: ReturnType<typeof setInterval> | undefined;
+  let diandiHistoryCleanup: ReturnType<NonNullable<typeof diandiHistory>["startCleanup"]>;
+  let diandiNativeInputWorker: ReturnType<NonNullable<typeof diandiNativeInput>["start"]> | undefined;
   let ordinarySessionDeleteGraceRecovery: OrdinarySessionDeleteGraceRecovery | undefined;
   let ordinarySessionUsageRetentionWorker: OrdinarySessionUsageRetentionWorker | undefined;
   let skills: StaticSkillSource | undefined;
@@ -1032,7 +1063,9 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   }
   const host = new SessionHost({
     store, erasureStore: store, lease, bus, providers, tools, mcp, registeredMcp: mcpRegistry, skills, hooks, tenantWebhooks: tenantHooks, blobs, tenantRuntime,
-    lifecycleHooks, authorizeRuntimeExtensions,
+    lifecycleHooks, authorizeRuntimeExtensions, turnEvidence: diandiHistory,
+    planDiandiNativeInput: diandiNativeInput?.plan,
+    prepareDiandiNativeDeletion: diandiNativeInput?.deletion,
     subagents: cfg.subagents,
     logger: runnerRuntimeLogger,
     onOwnershipLost: () => emitRunnerTelemetryEvent("runner.runtime.ownership_lost"),
@@ -1057,6 +1090,16 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
       sseLimits: cfg.sseLimits,
     },
   });
+  if (diandiNativeInput && diandiNativeInputStore) {
+    try {
+      await diandiNativeInput.restoreDeleted(diandiNativeInputStore,
+        (principal, sessionId) => host.restoreDiandiNativeDeletedSession(principal, sessionId));
+    } catch (error) {
+      hooksInitializationFailed = true;
+      await mcp?.close().catch(() => {});
+      throw error;
+    }
+  }
   const lifecycleOutbox = new LifecycleOutboxDispatcher({
     store, bus, logger: runnerRuntimeLogger,
   }, {
@@ -1342,7 +1385,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   let ready = true;
   const sseAdmission = new SseAdmission(cfg.sseLimits);
   const app = createApp({
-    store, host, providers, tools, mcpEnabled: mcp?.enabled === true, skillsEnabled: cfg.skills.enabled,
+    store, host, providers, tools, diandiHistory, diandiNativeInput, mcpEnabled: mcp?.enabled === true, skillsEnabled: cfg.skills.enabled,
     mcpRegistryEnabled: cfg.mcpRegistry.enabled, mcpRegistry,
     tenantHooksEnabled: cfg.tenantHooks.enabled, tenantHooks,
     runtimeExtensionsIdentity,
@@ -1447,6 +1490,14 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   const httpOwner = new ProcessHttpOwner(request => app.fetch(request));
   const server = serve({ fetch: httpOwner.fetch, port: cfg.RUNNER_PORT, hostname: cfg.RUNNER_HOST });
   tenantRuntimeRevocationWorker?.start();
+  diandiHistoryCleanup = diandiHistory?.startCleanup(store,
+    (principal, sessionId, turnId, signal) => host.settleProtectedEvidenceCleanup(principal, sessionId, turnId, signal),
+    () => runnerRuntimeLogger.warn("protected evidence cleanup will retry"));
+
+  if (diandiNativeInputStore) {
+    diandiNativeInputWorker = diandiNativeInput?.start(diandiNativeInputStore,
+      () => runnerRuntimeLogger.warn("native input journal will retry"));
+  }
 
   let shutdownPromise: Promise<void> | undefined;
   let signalObserved = false;
@@ -1474,6 +1525,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
           () => tenantPurgePlanWorker?.stop(), () => tenantPurgeExecutionWorker?.stop(),
           () => tenantDatabasePurgeWorker?.stop(), () => ordinarySessionDeleteGraceRecovery?.stop(),
           () => ordinarySessionUsageRetentionWorker?.stop(), () => tenantRedisPurgeWorker?.stop(),
+          () => diandiHistoryCleanup?.stop(), () => diandiNativeInputWorker?.stop(),
         ]);
         // The public bounded drain retains its existing 30s grace + 10s abort observation contract.
         await failures.stage([() => host.drain(30_000)]);
@@ -1602,7 +1654,7 @@ export async function startRunner(env: NodeJS.ProcessEnv = process.env) {
   };
   } catch (error) {
     if (providerPool) hooksInitializationFailed = true;
-    await Promise.allSettled([hooks?.close(), providerQuota?.close(), providerPool?.close(), lifecycleHooks?.close(), closeMcpRegistry(), closeTenantHooks()]);
+    await Promise.allSettled([hooks?.close(), providerQuota?.close(), providerPool?.close(), lifecycleHooks?.close(), closeMcpRegistry(), closeTenantHooks(), diandiHistoryCleanup?.stop(), diandiNativeInputWorker?.stop()]);
     // A new protected hook-key/config failure can happen after store/lease/bus creation,
     // before any listener or later runtime worker exists. Do not leave these owned pools open
     // when an embedding caller catches startup failure instead of exiting the OS process.

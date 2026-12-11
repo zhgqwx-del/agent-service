@@ -17,7 +17,7 @@ export type RecordRuntimeFixture = {
   agent: { id: string; version: number };
   scratch: string;
   vendor: FakeVendor;
-  trackSession(id: string): void;
+  trackSession(id: string, userId?: string): void;
   beforeVendorResponse(hook: (() => Promise<void>) | undefined): void;
   openCold(): Promise<MysqlSessionStore>;
 };
