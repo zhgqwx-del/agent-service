@@ -631,6 +631,8 @@ flowchart TB
 
 ## 7. 扩展性
 
+持久化平台规划由 Ops 发布已批准清单，Manager 同步各 Runner 的应用状态，并按所需版本派发。 [设计 13 能力发布与同步（规划）](13-persistent-agent-platform.md#capability-sync)
+
 ### 7.1 工具
 
 当前builtin为`current_time`与`web_fetch`，见[`builtin/index.ts`](../../packages/core/src/tools/builtin/index.ts)；agent须显式授权可见工具。MCP和客户端dynamic工具各有独立解析/权限路径，不能从`GET /v1/tools`概要推导全部运行期目录。`http_request`和结构化业务工具的旧目标见归档，不是已交付builtin。
