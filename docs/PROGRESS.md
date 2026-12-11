@@ -1,6 +1,6 @@
 # 当前状态与验收
 
-更新于 2026-11-13。**通用部署包已完成，实际生产验收待资源。** 本页维护当前版本、正式验收和剩余事项；完整开发过程及原失败见[历史索引](history/README.md)。代码描述行为，验收只证明具名版本和范围，纯文档变更及其提交不构成新 binary 验收。各日期段落的“未提交/下一步”等按当时状态读取，后继收尾另记，不据旧段落推断当前 Git 或环境状态。
+更新于 2026-12-10。**通用部署包已完成，实际生产验收待资源。** 本页维护当前版本、正式验收和剩余事项；完整开发过程及原失败见[历史索引](history/README.md)。代码描述行为，验收只证明具名版本和范围，纯文档变更及其提交不构成新 binary 验收。各日期段落的“未提交/下一步”等按当时状态读取，后继收尾另记，不据旧段落推断当前 Git 或环境状态。
 
 ## A/B/C 与新主机 N 分源
 
@@ -49,15 +49,21 @@ A 的四次真实 DashScope qwen3.8-max 仅验证同 SID 三轮及完整冷启�
 
 ## 下一步与阻断
 
-产品与体验工具源码基线为`5d38b2c`，包括本地H5/SSE/环境控制、手动统一启动及两批H5优化；本轮Super-agent后继仅提交文档，不代表应用或已验制品升级。该源码基线的CI40321108482/attempt1记录为failure，不能沿用B的CI通过记录，既有阻断不扩展为本轮修复范围。新主机N已完成独立初始化、登记和统一启动，原A私有验收未独立复核，入口和本机证明范围见本页新机记录。不自动重启完整M3/M4/P2队列；核心正确性阻断按最小修复流程定向处理，原安全门禁不缩减。
+新主机 N 的 H5/SSE、环境控制、手动统一启动及两批 H5 优化的受测基线为 `5d38b2c`。该提交的 CI40321108482/attempt1 结论为 failure，沿用其具名证据。后续点滴饮水 H5 合入 `07e280a`，其主干 CI 的 `test-main (3)` 和总门禁均为 failure。点滴合入时的一次性接受按原具名范围记录。A/B/C/N 正式验收身份仍以上表为准。 [饮水集成验收](../changes/005-real-record-integration/verification.md) · [07e280a 主干 CI](https://github.com/zhgqwx-del/agent-service/actions/runs/46563029131)
 
 C 等待 Linux 主机/固定目录、DNS/TLS/网络、MySQL 身份与停写窗口、Redis binary/ACL/持久化、制品信任根、手工 R1 外部存储与职责、另行模型费用预算、监控和值守八类资源。清单与前置见[初版部署](operations/initial-production.md)。手工 R1 限健康可读源、全 writer 持续停服、先 reserve/prepare 后物理导入、0066 successor 与同 command 确认/受限冷读/resolve，不扩成 HA 或源不可读灾备。
 
-Super-agent文章与原型的新增研究及后继深查见[10-31～11-01记录](#superagent-design-followups)。来源/压缩失效已细化为[设计11](design/11-source-context-invalidation.md)的推荐首包方案，待人工评审，尚未开发；[后续任务与依赖](#runtime-source-context-plan)区分文档细化和实现验收。Runtime创建核对可并行设计，SDK/App持久映射另需真实仓储与业务权限输入。持久事件/长期任务、语义协调和重池按需求触发，不自动进入完整开发队列。
+Super-agent文章与原型的新增研究及后继深查见[10-31～11-01记录](#superagent-design-followups)。现有 API 的业务接入与上下文约束见[设计10](design/10-task-context-and-orchestration.md)。来源/压缩失效已细化为[设计11](design/11-source-context-invalidation.md)的推荐首包方案，待人工评审，尚未开发；[后续任务与依赖](#runtime-source-context-plan)区分文档细化和实现验收。Runtime创建核对可并行设计，SDK/App持久映射另需真实仓储与业务权限输入。通用长期任务和持久事件采用下方设计13的规划口径；扩大语义协调范围和重池仍按需求独立评审。
 
 轻池多用户资源隔离的[最小补齐方案](design/12-light-pool-resource-admission.md)已整理为设计提案：runner总量、tenant/user占用份额、工具I/O与dynamic待决预算、可信硬ceiling和有界入口/steer。当前均为规划未实现，配置数值与实施评审待完成；[工作包与验收出口](#light-pool-resource-admission-plan)不替代现有来源方案或自动恢复完整M3/M4/P2开发。
 
 [chat-demo研究与客户端候选](#chat-demo-followups)已补充客户端投影、聊天动作及可选富文本的设计边界；保持两服务和Pi分工，不将上游功能清单变成近期Runtime开发队列。
+
+<a id="persistent-agent-follow-up"></a>
+
+[设计 13 多租户持久化智能体平台](design/13-persistent-agent-platform.md)已确认首版设计方向，规划未实现。新增控制角色定名 `agent-manager`，拟与现有独立的 router、runner 并列。首版采纳分层收据、业务侧授权与发布收据、控制资源保留及有限自治；详细协议、容量参数、第三角色制品和发布待评审。当前双角色交付及具名验收以本页记录为准。新主机未持有原本机证据，原正式验收仍未独立复核。
+
+后续先等点滴协作仓 DIANDI-018 完成本机验收收尾，再按实际受测版本、验收结果及剩余门槛综合复评，决定是否启动设计 13 的规格、兼容试验或开发。本轮只收尾调研和设计文档。DIANDI-018 的本机结果与完整 P0、正式交付各按其具名证据判定。
 
 ## 2026-10-25 文档规范化
 

@@ -1,27 +1,29 @@
 # 业务任务、上下文与可选编排
 
-本文补充[总体架构 §1](00-architecture.md#1-目标与约束)与[上下文装配](00-architecture.md#context-projection-flow)的设计取舍。**§1 区分当前能力，§2–6 是后续实现的设计约束与需求触发候选，不是已交付 API 或新的执行授权。** 当前版本、验收和待办只看 [PROGRESS](../PROGRESS.md#superagent-design-followups)。参考输入见 [Super-agent 研究](../research/08-superagent-prototype-analysis.md)。
+本文说明**业务如何接入现有 Session/Turn API，以及业务事实如何进入模型上下文和客户端视图**。内容包括业务主题映射、执行结果保存、来源与摘要、SSE 回读及聊天动作。§1 区分当前能力，§2–6 记录接入取舍、规划约束和候选验收。 [总体架构 §1](00-architecture.md#1-目标与约束) · [上下文装配](00-architecture.md#context-projection-flow) · [Super-agent 研究](../research/08-superagent-prototype-analysis.md)
+
+[设计 13](13-persistent-agent-platform.md) 是多租户持久化智能体平台的主设计。本文中的 App 主题映射和业务工作项适用于直连现有 API 的模式。采用规划中的平台时，由 `agent-manager` 持有平台 Goal、Task、Schedule 和执行队列，业务侧继续持有正式记录、业务授权与领域发布规则。当前版本、验收和待办统一见 [PROGRESS](../PROGRESS.md#下一步与阻断)。
 
 ## 1. 当前基础与职责决策
 
 主要场景仍是可信 App 后端在验证用户和记录权限后，提交记录分析、补充、更正或同主题追问。一般反问可结束本次 turn，补充到来再发新 turn；无需维持一个跨天等待的进程或常驻模型会话。
 
-| 层 / 概念 | 当前能力和本轮决策 |
+| 层 / 概念 | 职责与当前状态 |
 | --- | --- |
-| App topic / task | 业务对象；推荐由可信 App 后端维护到 session 的持久映射、CAS 与结果保存幂等。现有参考实现仅是单进程内存 fixture |
+| 直连模式的 App 主题与业务工作项 | 推荐由可信 App 后端维护到 session 的持久映射、CAS 与结果保存幂等。现有参考实现仅是单进程内存 fixture |
 | `agent-router` | 保持公共 HTTP/SSE、owner 路由和 fleet 门禁，不承担模型语义分派、跨任务记忆或业务优先级 |
 | `agent-runner` / SessionHost | 保持权威身份、写入 authority、执行准入、审批、预算、提交、取消和 repair；所有编排动作继续经过相同关口 |
 | Pi / engine | 每 turn 独立 loop；已有 `steer/interrupt/done` adapter。不因外部应用原型更换引擎或增加独立 harness 进程 |
 | 受管 subagent | 已有根 authority、权限交集、真实 child 账本、共享预算与唯一计费；用于单个任务内部委派，不作为业务长期任务的替代模型 |
 | 上下文 | 已有版本化 agent、有限 history/compaction、预算、Blob 水合、skills 与固定可信 memory 注入；跨 session 检索与来源失效仍缺业务合同 |
 
-文章中的 Router 是**语义协调者**，Worker 是**具体任务执行会话**；它们不是本项目两个服务的对应物。如果后续确有多任务关联和协调需求，先在可信业务编排层定义小接口，可用受限 agent 完成语义部分；逻辑模块不要求新增长期服务。通用编排设施是否抽取由实际复用需求决定；已经由记录场景暴露的创建核对、来源绑定和上下文失效，则可先完善Runtime通用合同，不以出现多个App为前提。
+Super-agent 研究中的 Router 承担语义协调，Worker 承担具体任务执行。本项目的 `agent-router` 负责 HTTP/Owner 路由，`agent-runner` 承载执行。跨任务协调的通用方案见[设计 13](13-persistent-agent-platform.md#architecture)。创建核对、来源绑定和上下文失效同时适用于直接调用 Runtime 与后续平台执行，已有记录场景可以用来验证这些合同。
 
-责任要分清：App决定来源事实、业务权限和任务选择；Runtime一旦保存、压缩并再次注入这些副本，就应提供通用的来源承接、投影失效及恢复机制。App结果保存CAS不能替代模型调用前的上下文有效性检查。以下方案仍为规划，不表示当前Runtime已具备这些机制。
+业务侧决定来源事实和业务权限，直连时也选择要提交的工作。Runtime 保存、压缩并再次注入副本时，应提供来源承接、投影失效及恢复机制。模型调用前的上下文有效性检查与业务侧结果保存 CAS 是两个独立关口。详细机制见[设计 11 的规划](11-source-context-invalidation.md#scope)。
 
 ## 2. 业务任务与执行身份
 
-本节是实际 App 集成的设计要求；不向现有 `CreateSessionRequest` 增加字段，也不把 turn 幂等扩成 session 创建幂等。
+本节描述 App 直连模式的集成约束。当前 `CreateSessionRequest` 及 turn 幂等范围以现有协议为准。平台对象和运行关联另见[设计 13 的资源模型](13-persistent-agent-platform.md#api-and-state)。
 
 ```mermaid
 flowchart LR
@@ -32,8 +34,6 @@ flowchart LR
   H --> P["每 turn Pi / 工具 / 受管子任务"]
   H --> O["持久结果 + 来源关联"]
   O --> V["App 结果保存 / 当前性判定 / 通知"]
-  B -. "仅真实长期事件需求触发" .-> Q["候选持久 inbox / 任务编排<br/>不是现有实现"]
-  Q -. "重验当前权限后调用现有准入" .-> R
 ```
 
 | 关联 | 设计要求 |
@@ -41,7 +41,7 @@ flowchart LR
 | 业务主题 → session | 绑定实际 tenant/user、主题和固定 agent/version；默认同主题续聊，不把一个用户全部任务塞进同一 session。映射版本支持并发 CAS |
 | operation → turn / result | 持久保存请求摘要、输入来源版本、session/turn 和结果身份。相同 operation 异请求拒绝；提交未知保持原身份并只读核对，不能换 key 或新建 session 掩盖 |
 | session 创建未知 | 当前只能保留 pending 映射并停止盲目重建，尚无按创建operation精确查回的恢复合同；metadata/topic扫描不能证明唯一分配。需设计owner范围内的创建幂等收据及只读核对，不能靠turn幂等弥补；收据过期、删除或请求冲突均不得自动分配替代session |
-| task → 多次执行 | 仅在真实跨轮次任务需求出现时建模；业务 task 与 Runtime 受管 child task 使用不同名称空间，保留每轮 session/turn/operation 来源，不覆盖旧执行 |
+| 业务工作项 → 多次执行 | 直连模式下，业务侧保留每轮 session/turn/operation 来源。业务工作项、Runtime 受管 child task 和设计 13 的平台 Task 各有自己的身份。 |
 | 完成 → 当前业务结果 | 先核业务认可的自然终态和所需持久结果齐备（参考集成为`completed/end_turn`），`completed/max_steps`等不当作成功分析；再按来源版本 CAS 判 current/superseded。Runtime 完成和 App 保存成功是不同事实；旧结果只可在权限允许的历史读取中展示，不能冒充最新记录的分析 |
 
 对齐与验收应覆盖并发首建、创建响应丢失、进程重启、turn 响应未知、Runtime 完成而 App 保存失败、记录版本竞态、跨 owner 访问。已有[记录助手样例](../../examples/record-assistant/README.md)是小接口参考，不能当作这些真实仓储条件已验。
@@ -106,9 +106,9 @@ flowchart LR
 
 来源失效约束后续消费与可见投影，不等于物理删除旧历史、Blob、导出或备份，也不推进生命周期完成声明。已经派发的模型及摘要仍需保存真实或unknown用量并唯一结算；不能为隔离旧正文而丢账，不能把unknown当零费用。详细设计须分别处理内容准入、旧执行结算和MySQL写权，不新增自动重试、模型费用或部署授权。
 
-## 4. 持久事件与异步任务（需求触发候选）
+## 4. 持久事件与异步任务的共用约束
 
-只有真实需求包括“耗时任务不阻塞前台、外部事件续推、跨进程等待/回调或长期多任务”时才立项。当前 active turn 的 steer 已有持久输入及 step 边界注入；`resume` 读状态、dynamic callback 的进程内等待和 SSE 重连均不等于持久任务续跑。
+当前 active turn 的 steer 持久保存输入并在 step 边界注入。`resume` 返回状态，dynamic callback 在进程内等待，SSE 重连恢复观察。跨进程等待和长期事件续推的目标拓扑及验收切片见[设计 13](13-persistent-agent-platform.md#scope)。下表是直连接入与平台方案共同遵守的接收、权限、执行和结算约束。
 
 | 关口 | 立项时必须明确的合同 |
 | --- | --- |
@@ -123,13 +123,13 @@ flowchart LR
 | 重启与恢复 | 区分未派发、已结算、已 started unknown；保留原身份和证据。不得把“新 Assignment + 请模型检查”当作未知动作安全重放证明 |
 | 资源与生命周期 | 定义有界 backlog、并发、公平性及跨 turn/Assignment 的任务总执行次数、总费用/期限和超限人工出口；费用 unknown 关闭新准入，不能靠新建 turn 重置任务总预算。新域纳入 inventory/retention/备份恢复；自动消息不无限延长已有根 turn/family deadline |
 
-App 侧 inbox 可先持有业务事件和任务映射，再通过现有公共 API 执行；不能直写 Runtime 表或绕过鉴权。需要共享设施时再设计 Runtime 协议，复用现有 outbox、账务与生命周期机制，避免另一套宽松 authority/副作用账本。
+直连模式可由 App 保存业务事件和任务映射，经现有公共 API 执行。接入持久化平台后，业务侧通过 Outbox 或已登记入口发布源事件，平台侧负责持久收件、调度和任务执行状态。两种接入方式均经过正式鉴权与 SessionHost 写权，使用原操作和派发收据核对实际效果。 [设计 13 的事件与调度](13-persistent-agent-platform.md#triggers)
 
 长期预算是立项前置：现有受管family以根turn为界，不自动累计后继普通turn。未来稳定且owner-scoped的执行组要覆盖每轮主模型、主turn前摘要及工具准入；child usage只汇集已有账务，不二次计费。它只能额外收紧准入，不能增加工具权限或替代MySQL authority；估价与响应后结算仍不升级成金融级硬预授权。
 
 ## 5. 对人输出与进度观察
 
-借鉴“只在有人能行动时通知”：按业务界面区分待补信息、待审批、阻断、可验收和完成，附任务/版本/执行关联及授权回读入口。默认由 App 做通知投影，不改变既有 HTTP/SSE 的事件、游标与持久终态；后台 child 的细节是否展示是产品选择，不删除真实执行事实。
+对人输出优先显示可行动状态，包括待补信息、待审批、阻断、可验收和完成，附任务/版本/执行关联及授权回读入口。现有直连 App 负责界面和通知投影，沿用既有 HTTP/SSE 游标与持久终态。平台模式下，展示仍由产品决定，持久的发布状态与投递收据由 Manager 记录。 [设计 13 的及时反馈](13-persistent-agent-platform.md#api-and-state)
 
 如果引入外部通知，须单独定义投递去重、目标撤权、过期、合并和限频；本地 outbox 收据不能单独保证远端 exactly-once。未知投递不伪装成功，也不能盲目重发。
 
@@ -175,8 +175,8 @@ App 侧 inbox 可先持有业务事件和任务映射，再通过现有公共 AP
 | Runtime来源与压缩失效 | 按[首版范围提案](11-source-context-invalidation.md#scope)先用合成记录源设计；真实接入另需确认来源权威、权限修订、通知与保留责任 | v1→摘要→v2后实际模型输入排除不适用旧依赖；摘要前门禁、旧历史、SSE视图/恢复、并发/崩溃/恶意输入及生命周期负例，详见[首包验收](11-source-context-invalidation.md#acceptance) |
 | SDK持久映射与真实App集成 | 同步明确小接口；完整恢复依赖创建核对，来源正确性依赖Runtime失效能力 | 跨进程CAS/重启；未知只读核对；完成后保存失败只重存；旧结果不成current。受控持久fixture与实际App仓储/权限分开验收 |
 | 有界引用与续读 | 有来源/权限/失效合同后按实际检索需求扩展 | 复用owner-scoped item/Blob；每跳鉴权、修订失效、截断/缺口及读取次数/字节/token/深度限制，不能用任意URL/path扩权 |
-| 可选事件/任务编排 | 确认具体长期任务、事件来源、期限和费用预算；已有多 turn 不能满足 | 重复/乱序/跨租户/过期输入；取消与迟到竞态；崩溃注入；started unknown 不重派；唯一账务和生命周期覆盖 |
-| 语义协调角色 | 确认必须模型判断的跨任务关系；确定性基线不足 | 在相同轨迹下比较正确关联率、P50/P95、usage、错误外部动作和邻租户影响；规则准入不可被模型突破 |
+| 平台事件与任务编排 | 按[设计 13 的切片](13-persistent-agent-platform.md#acceptance)确定来源、期限和费用预算 | 重复/乱序/跨租户/过期输入；取消与迟到竞态；崩溃注入；started unknown 不重派；唯一账务和生命周期覆盖 |
+| 语义协调 | 在[设计 13 的 Manager 分工](13-persistent-agent-platform.md#architecture)内评审确需模型判断的任务关联 | 在相同轨迹下比较正确关联率、P50/P95、usage、错误外部动作和邻租户影响；动作仍须按规则准入 |
 | 隔离执行 / BYOM | 确需 shell、stdio、脚本或特定设备资源 | 独立评审 tenant/OS/网络/凭据隔离、IPC、设备身份、撤销/离线、取消结算与恢复；工作目录不作沙箱证明 |
 
-纯程序合同优先用确定性来源与 FakeVendor；效果和厂商费用分开具名验收，真实模型另有预算。增加 Runtime 功能时仍按既有完整门禁，不因本文为设计候选省略正确性检查。开发顺序与当前 TODO 在 [PROGRESS](../PROGRESS.md#superagent-design-followups) 单处维护；[客户端候选](../PROGRESS.md#chat-demo-followups)按实际需求触发，不把上述所有候选自动放入近期开发。
+纯程序合同优先用确定性来源与 FakeVendor；效果和厂商费用分开具名验收，真实模型另有预算。增加 Runtime 功能时仍按既有完整门禁。开发顺序与当前状态统一见 [PROGRESS](../PROGRESS.md#下一步与阻断)，客户端后续范围见[客户端候选](../PROGRESS.md#chat-demo-followups)。
