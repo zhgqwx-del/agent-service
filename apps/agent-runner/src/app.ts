@@ -1348,19 +1348,22 @@ export function createApp(deps: AppDeps) {
     return c.json(await deps.store.listSessions(c.get("tenantId"), { userId: caller || q.userId, cursor: q.cursor, limit: q.limit, includeArchived: q.includeArchived }));
   });
   v1.get("/sessions/:id", async (c) => c.json(await deps.host.getSession(requireUser(c), c.req.param("id"))));
-  v1.post("/sessions/:id/native-chat/evidence", async (c) => {
-    const principal = requireUser(c);
-    const sessionId = c.req.param("id");
-    if (!deps.diandiNativeInput) throw new ApiError("not_found", "Native chat evidence is not enabled.");
-    const session = await deps.host.getSession(principal, sessionId);
-    const input = await parse(nativeChatEvidenceRequest, await json(c));
-    const result = await deps.diandiNativeInput.evidence(principal, session, input, c.req.raw.signal);
-    await deps.host.getSession(principal, sessionId);
-    if (result.status === "stale") {
-      return c.json({ error: { code: "STALE_REFERENCE", message: "Native chat evidence revision is no longer current." } }, 409);
-    }
-    return c.json(result.evidence, 200);
-  });
+  const nativeInput = deps.diandiNativeInput;
+  // The local evidence adapter enables this route outside the default runner API.
+  if (nativeInput) {
+    v1.post("/sessions/:id/native-chat/evidence", async (c) => {
+      const principal = requireUser(c);
+      const sessionId = c.req.param("id");
+      const session = await deps.host.getSession(principal, sessionId);
+      const input = await parse(nativeChatEvidenceRequest, await json(c));
+      const result = await nativeInput.evidence(principal, session, input, c.req.raw.signal);
+      await deps.host.getSession(principal, sessionId);
+      if (result.status === "stale") {
+        return c.json({ error: { code: "STALE_REFERENCE", message: "Native chat evidence revision is no longer current." } }, 409);
+      }
+      return c.json(result.evidence, 200);
+    });
+  }
   // Router-only, versioned destructive path. A mixed backend containing an older runner cannot
   // accidentally execute legacy public DELETE semantics because that binary does not own this path.
   v1.post("/_internal/session-tombstone/:id", async (c) => {
