@@ -105,6 +105,32 @@ beforeEach(() => {
 afterEach(() => { for (const socket of state.sockets) socket.destroy(); vi.restoreAllMocks(); });
 
 describe("test-only MySQL runtime fixture (driver doubles, no real schema proof)", () => {
+  it("emits opt-in phase boundaries without exposing fixture details on failure", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      vi.stubEnv("AGENT_SERVICE_CI_MYSQL_PHASE_TIMING", "0");
+      await witness();
+      expect(info).not.toHaveBeenCalled();
+      vi.stubEnv("AGENT_SERVICE_CI_MYSQL_PHASE_TIMING", "1");
+      const original = await witness();
+      state.schemas.set(APP, true);
+      await expect(prepareMysqlRuntimeFixture(original, {
+        schemaExecutor: async () => { throw Error(CANARY); },
+      })).rejects.toBeInstanceOf(MysqlRuntimeFixtureError);
+
+      const rows = info.mock.calls.map(([line]) => JSON.parse(line));
+      const fixture = rows[0]?.fixture;
+      expect(fixture).toEqual(expect.any(Number));
+      expect(rows).toEqual(["witness-absence", "verify-empty-application", "migrate"].flatMap((phase, index) => {
+        const base = { schema: "mysql-fixture-phase-timing-v1", fixture, span: index + 1, phase };
+        return [{ ...base, event: "start" },
+          { ...base, event: "end", outcome: phase === "migrate" ? "failed" : "ok", elapsedMs: expect.any(Number) }];
+      }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     { operatorUrl: "mysql://root@remote.invalid/owned_test", applicationDatabase: APP },
     { operatorUrl: URL, applicationDatabase: "business" },

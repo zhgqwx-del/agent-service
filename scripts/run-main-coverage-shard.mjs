@@ -1,6 +1,7 @@
 import path from "node:path";
 import { REQUIRED_COVERAGE_TEST_FILES } from "./required-coverage-suites.mjs";
-import { assertMainShardReport, check, discoveryFiles } from "./lib/main-coverage-proof.mjs";
+import { loadMainCoverageTimings, planMainCoverageShards } from "./lib/main-coverage-balance.mjs";
+import { assertMainShardReport, assertSameSet, check, discoveryFiles } from "./lib/main-coverage-proof.mjs";
 import { ROOT, assertFreshFile, createJson, createOwnedDirectory, nativeEnvironment, parseArguments, runVitest, sourceIdentity, stableJson } from "./lib/main-coverage-runtime.mjs";
 
 async function main() {
@@ -15,21 +16,25 @@ async function main() {
   let collectionValid = false;
   let failure;
   try {
-    const env = nativeEnvironment();
+    const env = { ...nativeEnvironment(), AGENT_SERVICE_CI_MYSQL_PHASE_TIMING: "1" };
     const discoveryPath = path.join(directory, "discovery.json");
     const listed = await runVitest(["list", "--filesOnly", `--json=${discoveryPath}`, "--exclude", "test/cluster/**", "--config", "vitest.coverage-shard.config.ts"], env);
     check(listed.code === 0 && listed.signal === null, "discovery_native_exit");
     const discovery = discoveryFiles((await stableJson(discoveryPath)).value, ROOT);
     check(REQUIRED_COVERAGE_TEST_FILES.every((file) => discovery.includes(file)), "required_discovery");
+    const { run, attempt, durationsMs } = loadMainCoverageTimings();
+    const assignment = planMainCoverageShards(discovery, durationsMs)[Number(options.shard) - 1];
+    console.log(`Main shard ${options.shard}: ${assignment.files.length} files, ${assignment.estimatedMs} ms estimated from run ${run}/${attempt}`);
     const native = await runVitest(["run", "--config", "vitest.coverage-shard.config.ts", "--coverage", `--shard=${options.shard}/3`,
       "--exclude", "test/cluster/**", "--reporter=default", "--reporter=json", "--reporter=blob",
       `--outputFile.json=${path.join(directory, "tests.json")}`, `--outputFile.blob=${path.join(directory, "blob.json")}`], env);
     nativeExitCode = native.code;
     check(native.code === 0 && native.signal === null, "collection_native_exit");
     const finishedAtMs = Date.now();
-    assertMainShardReport((await stableJson(path.join(directory, "tests.json"))).value, {
+    const report = assertMainShardReport((await stableJson(path.join(directory, "tests.json"))).value, {
       root: ROOT, discovery, requiredFiles: REQUIRED_COVERAGE_TEST_FILES, startedAtMs, finishedAtMs,
     });
+    assertSameSet(report.files, assignment.files, "assigned_shard_files");
     for (const name of ["tests.json", "blob.json", "discovery.json"]) {
       const input = await assertFreshFile(path.join(directory, name), startedAtMs, finishedAtMs);
       files[name] = { ...input.digest, mtimeMs: input.stat.mtimeMs };
