@@ -309,9 +309,12 @@ describe.skipIf(!enabled)("cluster: durable user erasure worker", () => {
     expect(process.env.AGENT_SERVICE_CLUSTER).toBeTruthy();
   });
 
-  it("drains a remote active owner, tombstones child-first, reconciles usage and stops before purge", async () => {
+  it("drains a remote active owner, tombstones child-first, reconciles usage and stops before purge", async ({ signal }) => {
     cluster = await startCluster({
       ...workerClusterOptions,
+      // Cold MySQL preparation reached the 25 s fixture limit in CI.
+      mysqlPreparationTimeoutMs: 35_000,
+      signal,
       script: [
         { text: "child usage", ttftMs: 20 },
         { text: "slow parent turn", ttftMs: 8_000 },
@@ -420,12 +423,14 @@ describe.skipIf(!enabled)("cluster: durable user erasure worker", () => {
     expect(Number(content?.events)).toBeGreaterThan(2);
   }, 120_000);
 
-  it("recovers after the active owner is SIGKILLed with a live drain claim", async () => {
+  it("recovers after the active owner is SIGKILLed with a live drain claim", async ({ signal }) => {
     // Construct a still-owned lease long enough to observe a bounded retry, rather than extending
     // either the test watchdog or the final-state wait. The retry observation itself stays fixed.
     const retryObservationMs = 4_000; // executor 2s + poll 500ms + max backoff 500ms + margin 1s
     cluster = await startCluster({
       ...workerClusterOptions,
+      mysqlPreparationTimeoutMs: 35_000,
+      signal,
       leaseTtlMs: 12_000,
       script: [{ text: "too late from crashed owner", ttftMs: 8_000 }],
     });
