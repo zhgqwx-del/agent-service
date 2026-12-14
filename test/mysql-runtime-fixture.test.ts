@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({ schemas: new Map<string, boolean>(), users: ne
   createResponseLoss: false, blockQuery: undefined as undefined | { text: string; entered(): void; pending: Promise<unknown> },
   blockClose: undefined as undefined | { entered(): void; pending: Promise<void> },
   closeDiagnosticFault: undefined as undefined | { count?: unknown; queryFailure?: { reason: unknown };
+    lockSamples?: { n: number; purge_count: number; onRead?: () => void | Promise<void> }[];
     endFailure?: { reason: unknown }; endCalls: number } }));
 vi.mock("node:net", async importOriginal => {
   const actual = await importOriginal<typeof import("node:net")>();
@@ -28,6 +29,12 @@ vi.mock("mysql2/promise", () => ({ default: {
         const closeFault = state.closeDiagnosticFault;
         if (closeFault && sql.includes("FROM performance_schema.metadata_locks") && values[0] === APP) {
           if (closeFault.queryFailure) throw closeFault.queryFailure.reason;
+          if (closeFault.lockSamples?.length) {
+            const { onRead, ...sample } = closeFault.lockSamples[0]!;
+            if (closeFault.lockSamples.length > 1) closeFault.lockSamples.shift();
+            await onRead?.();
+            return [[sample], []];
+          }
           if (Object.hasOwn(closeFault, "count")) return [[{ n: closeFault.count }], []];
         }
         if (sql.startsWith("SELECT @@server_uuid")) return [[{ server_uuid: state.uuid, current_database: "mysql", client_host: state.host }], []];
@@ -396,6 +403,59 @@ describe("runtime fixture close diagnostic v2 (driver doubles, not native SQL ev
     expect(diagnostic()).toEqual({ schema: "mysql-runtime-fixture-close-phase-diagnostic-v2", lastAwaitPhase: "application-metadata-locks",
       lastCountPhase: "application-metadata-locks", countClass: "positive", count: 3, nativeFailureObserved: true,
       nativeOperation: "work", nativeErrorCode: "mysql_runtime_fixture_invalid" });
+    rejectedBeforeDrop();
+  });
+
+  it("rechecks references after an InnoDB purge worker releases the application metadata lock", async () => {
+    const handle = await prepared();
+    state.closeDiagnosticFault = { endCalls: 0, lockSamples: [{ n: 1, purge_count: 1 }, { n: 0, purge_count: 0 }] };
+    await handle.close({ successful: true });
+
+    const queries = state.queries.map(query => query.sql);
+    const processChecks = queries.map((sql, index) => sql.includes("WHERE BINARY DB=BINARY ?") ? index : -1).filter(index => index >= 0);
+    const applicationLocks = state.queries.map(({ sql, values }, index) =>
+      sql.includes("FROM performance_schema.metadata_locks") && values[0] === APP ? index : -1).filter(index => index >= 0);
+    expect(applicationLocks).toHaveLength(2);
+    expect(processChecks.some(index => index > applicationLocks[0]! && index < applicationLocks[1]!)).toBe(true);
+    expect(queries.findIndex(sql => /^DROP\b/.test(sql))).toBeGreaterThan(applicationLocks[1]!);
+    expect(state.users.size).toBe(0);
+  });
+
+  it("retains the fixture immediately when any application lock has an unproven owner", async () => {
+    const handle = await prepared();
+    state.closeDiagnosticFault = { endCalls: 0, lockSamples: [{ n: 2, purge_count: 1 }, { n: 0, purge_count: 0 }] };
+    await expect(handle.close({ successful: true })).rejects.toBeInstanceOf(MysqlRuntimeFixtureError);
+    expect(diagnostic()).toMatchObject({ lastAwaitPhase: "application-metadata-locks", countClass: "positive", count: 2 });
+    expect(state.closeDiagnosticFault.lockSamples).toHaveLength(1);
+    rejectedBeforeDrop();
+  });
+
+  it("retains the fixture when a known purge lock persists past the short settlement window", async () => {
+    const handle = await prepared();
+    state.closeDiagnosticFault = { endCalls: 0, lockSamples: [{ n: 1, purge_count: 1 }] };
+    await expect(handle.close({ successful: true })).rejects.toBeInstanceOf(MysqlRuntimeFixtureError);
+    expect(state.queries.filter(({ sql, values }) => sql.includes("FROM performance_schema.metadata_locks") && values[0] === APP).length).toBeGreaterThan(1);
+    expect(diagnostic()).toMatchObject({ lastAwaitPhase: "purge-settlement-deadline",
+      lastCountPhase: "application-metadata-locks", countClass: "positive", count: 1 });
+    rejectedBeforeDrop();
+  });
+
+  it("retains the fixture when a new connection appears during the purge wait", async () => {
+    const handle = await prepared();
+    state.closeDiagnosticFault = { endCalls: 0,
+      lockSamples: [{ n: 1, purge_count: 1, onRead: () => { state.refs = 1; } }, { n: 0, purge_count: 0 }] };
+    await expect(handle.close({ successful: true })).rejects.toBeInstanceOf(MysqlRuntimeFixtureError);
+    expect(diagnostic()).toMatchObject({ lastAwaitPhase: "application-processes", countClass: "positive", count: 1 });
+    rejectedBeforeDrop();
+  });
+
+  it("retains the fixture when the zero reference observation returns after the purge deadline", async () => {
+    const handle = await prepared();
+    state.closeDiagnosticFault = { endCalls: 0, lockSamples: [{ n: 1, purge_count: 1 },
+      { n: 0, purge_count: 0, onRead: () => new Promise(resolve => setTimeout(resolve, 275)) }] };
+    await expect(handle.close({ successful: true })).rejects.toBeInstanceOf(MysqlRuntimeFixtureError);
+    expect(diagnostic()).toMatchObject({ lastAwaitPhase: "purge-settlement-deadline",
+      lastCountPhase: "application-metadata-locks", countClass: "positive", count: 1 });
     rejectedBeforeDrop();
   });
 

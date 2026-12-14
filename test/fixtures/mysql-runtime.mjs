@@ -1,11 +1,20 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createConnection as createSocket, isIP } from "node:net";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import mysql from "mysql2/promise";
 
 const witnesses = new WeakMap();
 const STOPPED_ACK = "all-application-writers-stopped-v1";
 const IO_TIMEOUT_MS = 10_000;
+const PURGE_SETTLE_MS = 250;
+const PURGE_POLL_MS = 10;
+const APPLICATION_METADATA_LOCKS = `SELECT COUNT(*) AS n, COUNT(CASE WHEN
+    l.OBJECT_TYPE='TABLE' AND l.LOCK_TYPE='SHARED' AND l.LOCK_DURATION='EXPLICIT' AND l.LOCK_STATUS='GRANTED'
+    AND BINARY t.NAME=BINARY 'thread/innodb/srv_worker_thread' AND t.TYPE='BACKGROUND' AND t.PROCESSLIST_ID IS NULL
+    THEN 1 END) AS purge_count
+  FROM performance_schema.metadata_locks l LEFT JOIN performance_schema.threads t ON t.THREAD_ID=l.OWNER_THREAD_ID
+  WHERE BINARY l.OBJECT_SCHEMA=BINARY ? OR (l.OBJECT_TYPE='SCHEMA' AND BINARY l.OBJECT_NAME=BINARY ?)`;
 const AUTHORITY_MIGRATION = "0066_mysql_live_session_authority.sql";
 const AUTHORITY_TABLES = ["session_authority_control", "session_authority_bindings", "session_authority_runtime_accounts"];
 let timingFixtureCount = 0;
@@ -105,6 +114,13 @@ function closeZero(rows, diagnostic) {
     diagnostic.countClass = "positive"; diagnostic.count = Number(value);
   }
   zero(value); // Conversion above is diagnostic only: the original exact-zero oracle is unchanged.
+}
+function onlyBackgroundPurgeLocks(rows) {
+  if (!Array.isArray(rows) || rows.length !== 1 || !rows[0]) return false;
+  const { n, purge_count } = rows[0];
+  if (n !== purge_count) return false;
+  return typeof n === "number" ? Number.isSafeInteger(n) && n > 0
+    : typeof n === "string" && /^[1-9][0-9]{0,15}$/.test(n) && Number.isSafeInteger(Number(n));
 }
 async function partialRevokes(query) {
   const value = one(await query("SELECT @@GLOBAL.partial_revokes AS partial_revokes")).partial_revokes;
@@ -331,25 +347,55 @@ export async function prepareMysqlRuntimeFixture(witness, input) {
             if (drained.some(result => result.status !== "fulfilled")) invalid();
             lastAwaitPhase = "native-open";
             await timeFixturePhase(timing, "close-verify-and-drop", () => native(state.url, state.signal, async query => {
-              lastAwaitPhase = "assert-resources";
-              await assertResources(state.url, query);
-              for (const name of [state.database, state.metadataSchema]) {
-                for (const [sql, values, phases] of [
-                  ["SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE BINARY DB=BINARY ?", [name], ["application-processes", "metadata-processes"]],
-                  ["SELECT COUNT(*) AS n FROM information_schema.INNODB_TRX t JOIN information_schema.PROCESSLIST p ON p.ID=t.trx_mysql_thread_id WHERE BINARY p.DB=BINARY ?", [name], ["application-transactions", "metadata-transactions"]],
-                  ["SELECT COUNT(*) AS n FROM performance_schema.metadata_locks WHERE BINARY OBJECT_SCHEMA=BINARY ? OR (OBJECT_TYPE='SCHEMA' AND BINARY OBJECT_NAME=BINARY ?)", [name, name], ["application-metadata-locks", "metadata-metadata-locks"]],
-                ]) {
-                  lastAwaitPhase = phases[name === state.database ? 0 : 1];
+              const verifyReferences = async () => {
+                lastAwaitPhase = "assert-resources";
+                await assertResources(state.url, query);
+                for (const name of [state.database, state.metadataSchema]) {
+                  const application = name === state.database;
+                  for (const [sql, values, phases] of [
+                    ["SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE BINARY DB=BINARY ?", [name], ["application-processes", "metadata-processes"]],
+                    ["SELECT COUNT(*) AS n FROM information_schema.INNODB_TRX t JOIN information_schema.PROCESSLIST p ON p.ID=t.trx_mysql_thread_id WHERE BINARY p.DB=BINARY ?", [name], ["application-transactions", "metadata-transactions"]],
+                    [application ? APPLICATION_METADATA_LOCKS : "SELECT COUNT(*) AS n FROM performance_schema.metadata_locks WHERE BINARY OBJECT_SCHEMA=BINARY ? OR (OBJECT_TYPE='SCHEMA' AND BINARY OBJECT_NAME=BINARY ?)", [name, name], ["application-metadata-locks", "metadata-metadata-locks"]],
+                  ]) {
+                    lastAwaitPhase = phases[application ? 0 : 1];
+                    diagnostic.lastCountPhase = lastAwaitPhase;
+                    diagnostic.countClass = "not_returned"; diagnostic.count = null;
+                    const rows = await query(sql, values);
+                    if (lastAwaitPhase === "application-metadata-locks" && onlyBackgroundPurgeLocks(rows)) return rows;
+                    closeZero(rows, diagnostic);
+                  }
+                }
+                for (const user of state.accounts) {
+                  lastAwaitPhase = "account-processes";
                   diagnostic.lastCountPhase = lastAwaitPhase;
                   diagnostic.countClass = "not_returned"; diagnostic.count = null;
-                  closeZero(await query(sql, values), diagnostic);
+                  closeZero(await query("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE BINARY USER=BINARY ?", [user]), diagnostic);
                 }
-              }
-              for (const user of state.accounts) {
-                lastAwaitPhase = "account-processes";
-                diagnostic.lastCountPhase = lastAwaitPhase;
-                diagnostic.countClass = "not_returned"; diagnostic.count = null;
-                closeZero(await query("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE BINARY USER=BINARY ?", [user]), diagnostic);
+                return undefined;
+              };
+              let purgeLocks = await verifyReferences();
+              if (purgeLocks) {
+                await timeFixturePhase(timing, "close-wait-for-innodb-purge", async () => {
+                  // Purge can briefly hold a table MDL after the last fixture client closes.
+                  // Recheck every reference after waiting. Only an exact zero can authorize the drop.
+                  const deadline = performance.now() + PURGE_SETTLE_MS;
+                  const remaining = () => {
+                    const milliseconds = deadline - performance.now();
+                    if (milliseconds <= 0) {
+                      lastAwaitPhase = "purge-settlement-deadline";
+                      diagnostic.lastCountPhase = "application-metadata-locks";
+                      closeZero(purgeLocks, diagnostic);
+                    }
+                    return milliseconds;
+                  };
+                  while (purgeLocks) {
+                    await delay(Math.min(PURGE_POLL_MS, remaining()), undefined, { signal: state.signal });
+                    remaining();
+                    const checked = await verifyReferences();
+                    remaining();
+                    purgeLocks = checked;
+                  }
+                });
               }
               // Caller must have stopped and awaited every consumer. A zero-ref snapshot is not
               // a promise that an unclosed process cannot reconnect after this check.
