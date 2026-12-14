@@ -271,6 +271,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
       }
     }));
 
+    // Allow extra outer scenario time for the cold MySQL failures in CI 49192273059 (attempts 1 and 2).
     it("rolls back every activation row when receipt publication fails", runCase(async scope => {
       const ctx = await fixture(scope, "a02");
       const triggerName = `test_tt_app_activation_rollback_${randomUUID()
@@ -298,7 +299,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
         await ctx.conn.query(`DROP TRIGGER IF EXISTS \`${triggerName}\``).catch(() => {});
         await ctx.close();
       }
-    }));
+    }), 45_000);
 
     it("creates distinct tenant sessions concurrently without missing-row gap deadlocks", runCase(async scope => {
       const ctx = await fixture(scope, "a03");
@@ -375,7 +376,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
       } catch (reason) { scope.failed = true; scope.failure ??= { reason }; throw reason; } finally {
         await ctx.close();
       }
-    }));
+    }), 45_000);
 
     it("creates active-domain tenant coverage atomically and rolls back its owner on failure", runCase(async scope => {
       const ctx = await fixture(scope, "a04");
@@ -469,7 +470,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
         await ctx.conn.query(`DROP TRIGGER IF EXISTS \`${triggerName}\``).catch(() => {});
         await ctx.close();
       }
-    }));
+    }), 45_000);
 
     it("serializes activation with tenant creation without leaving a coverage gap", runCase(async scope => {
       const ctx = await fixture(scope, "a05");
@@ -572,7 +573,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
         await ctx.conn.query(`DROP TRIGGER IF EXISTS \`${triggerName}\``).catch(() => {});
         await ctx.close();
       }
-    }));
+    }), 45_000);
 
     it("linearizes same-domain enqueue before activation without deadlock or relabeling", runCase(async scope => {
       const ctx = await fixture(scope, "a06");
@@ -665,7 +666,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
         await ctx.conn.query(`DROP TRIGGER IF EXISTS \`${triggerName}\``).catch(() => {});
         await ctx.close();
       }
-    }), 30_000);
+    }), 45_000);
 
     it("keeps composed and decomposed Unicode tenant coverage lookups isolated", runCase(async scope => {
       const ctx = await fixture(scope, "a07");
@@ -849,7 +850,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
       } catch (reason) { scope.failed = true; scope.failure ??= { reason }; throw reason; } finally {
         await ctx.close();
       }
-    }));
+    }), 45_000);
 
     it("rolls back binding, job and payload when post-cutover binding publication fails", runCase(async scope => {
       const ctx = await fixture(scope, "a11");

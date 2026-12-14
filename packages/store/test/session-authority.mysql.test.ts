@@ -215,6 +215,7 @@ suite("single MySQL live session authority native substrate", () => {
     });
   });
 
+  // Allow extra outer scenario time for the cold MySQL failure in CI 49192273059 (attempt 1).
   it("confirms the exact original command from a second pool without extending expiry or changing durable rows", async context => {
     await withFixture(context, async f => {
       const fixed = command(f.session, 0), a = grant(await f.a.sessionAuthority.acquire(fixed)), before = await snapshot(f.admin, f.database);
@@ -223,7 +224,7 @@ suite("single MySQL live session authority native substrate", () => {
       const owner = await f.b.sessionAuthority.getOwner(f.session.id);
       expect(owner).toMatchObject({ fence: 1, expiresAtDbMs: Number(before.sessions![0]!.authority_expires_at_db_ms) });
     });
-  });
+  }, 45_000);
 
   it("uses natural DB-time expiry and fences late renew release and writes from the old boot of the same runner", async context => {
     await withFixture(context, async f => {

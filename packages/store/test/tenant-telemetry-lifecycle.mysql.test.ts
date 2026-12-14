@@ -180,6 +180,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
       }
     }));
 
+    // Allow extra outer scenario time for the cold MySQL failures in CI 49192273059 (attempts 1 and 2).
     it("keeps inactive T1 subject-free and atomically closes it during activation", runCase(async scope => {
       const ctx = await fixture(scope);
       try {
@@ -232,7 +233,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
       } catch (reason) { scope.failed = true; scope.failure ??= { reason }; throw reason; } finally {
         await ctx.close();
       }
-    }));
+    }), 45_000);
 
     it("rolls back active T1 when subject publication fails", runCase(async scope => {
       const ctx = await fixture(scope);
@@ -289,7 +290,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
       } catch (reason) { scope.failed = true; scope.failure ??= { reason }; throw reason; } finally {
         await ctx.close();
       }
-    }));
+    }), 45_000);
 
     it("publishes no partial state on serialization or SQL rollback failure", runCase(async scope => {
       const ctx = await fixture(scope);
@@ -334,7 +335,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
       } catch (reason) { scope.failed = true; scope.failure ??= { reason }; throw reason; } finally {
         await ctx.close();
       }
-    }));
+    }), 45_000);
 
     it("serializes concurrent activation to one coherent winner", runCase(async scope => {
       const ctx = await fixture(scope);
@@ -411,7 +412,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
         await contender?.close();
         await ctx.close();
       }
-    }));
+    }), 45_000);
 
     it("serializes concurrent tenant admissions without losing active telemetry coverage", runCase(async scope => {
       const ctx = await fixture(scope);

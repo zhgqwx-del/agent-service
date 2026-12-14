@@ -53,6 +53,7 @@ async function owned(context: TestContext, work: (first: MysqlSessionStore, seco
 }
 
 suite("real MySQL exact authority expiry under the published subagent writer guard", () => {
+  // Allow extra outer scenario time for the cold MySQL failures in CI 49192273059 (attempt 1).
   it("renews and releases active and closing managed roots without business changes, then rejects the prior proof after real takeover", async context => {
     await owned(context, async (first, second, observer) => {
       for (const closing of [false, true]) {
@@ -93,7 +94,7 @@ suite("real MySQL exact authority expiry under the published subagent writer gua
         if (p2Failed) throw p2First;
       }
     });
-  });
+  }, 45_000);
 
   it("rolls back actual late expiry SQL rejection and all four writer fields before the same proof renews and releases successfully", async context => {
     await owned(context, async (first, second, observer) => {
@@ -120,5 +121,5 @@ suite("real MySQL exact authority expiry under the published subagent writer gua
       const released = await snapshot(observer); noWriter(released); expect(expiry(released, f.session.id)).toBe(0);
       expect(exceptRootExpiry(released, f.session.id)).toEqual(exceptRootExpiry(before, f.session.id));
     });
-  });
+  }, 45_000);
 });
