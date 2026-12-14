@@ -277,7 +277,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
       }
     }));
 
-    // Each independent source gets its own fresh schema and default test budget.
+    // Each independent source gets its own fresh schema.
     const arrangements: Array<{ label: string; arrange: (conn: CaptureMysqlInspection) => Promise<void> }> = [
       { label: "live foreign Blob", arrange: (conn) => insertBlob(conn, "live-blob", "filesystem-v1") },
       { label: "live foreign export artifact", arrange: (conn) => insertArtifact(conn, "live-artifact", "filesystem-v1") },
@@ -320,6 +320,10 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
         } },
     ];
     for (const arrangement of arrangements) {
+      // CI 49255535228 spent over 27 s preparing the cold schema for the live export part case.
+      const timeout = [
+        "uncompleted foreign export delete", "live foreign Blob", "live foreign export artifact", "live foreign export part",
+      ].includes(arrangement.label) ? 45_000 : undefined;
       it.each([arrangement])("blocks every live or uncompleted foreign backend before publishing generation 1: $label", ({ arrange, label }) => {
       const diagnostic = label !== "uncompleted foreign export delete" && label !== "live foreign Blob" ? undefined : (() => {
         const owned = scope();
@@ -386,7 +390,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
         await ctx.close();
       }
       })();
-      }, (arrangement.label === "uncompleted foreign export delete" || arrangement.label === "live foreign Blob" || arrangement.label === "live foreign export artifact") ? 45_000 : undefined);
+      }, timeout);
     }
 
     it("makes activation and all inventory checks one rollback boundary", runCase(async () => {
