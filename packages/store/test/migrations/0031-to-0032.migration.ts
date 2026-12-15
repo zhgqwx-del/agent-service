@@ -371,34 +371,33 @@ describe("0031 -> 0032 tenant telemetry lifecycle migration", () => {
     }
   });
 
-  it("converges from first, middle, and last CREATE TABLE auto-commit boundaries", async () => {
+  it.each([["first", 0], ["middle", 1], ["last", 3]] as const)("converges from the %s CREATE TABLE auto-commit boundary", async (_boundary, tableIndex) => {
     const all = statements(migrationSql);
     const createIndexes = all.flatMap((statement, index) => (
       statement.startsWith("CREATE TABLE IF NOT EXISTS tenant_telemetry_lifecycle_") ? [index] : []
     ));
     expect(createIndexes).toHaveLength(4);
-    for (const cutIndex of [createIndexes[0]!, createIndexes[1]!, createIndexes[3]!]) {
-      const database = databaseName();
-      let conn: Connection | undefined;
-      try {
-        await create0031(database);
-        conn = await mysql.createConnection(databaseUrl(base, database));
-        for (const statement of all.slice(0, cutIndex + 1)) await conn.query(statement);
-        await conn.end();
-        conn = undefined;
-        await upgrade(database);
-        conn = await mysql.createConnection(databaseUrl(base, database));
-        await assertDormantAndEmpty(conn);
-        await assertSchemaAndTriggers(conn);
-        const [marker] = await conn.query<Row[]>(
-          "SELECT COUNT(*) AS count FROM schema_migrations WHERE name=?",
-          [MIGRATION_NAME],
-        );
-        expect(Number(marker[0]!.count), `cut ${cutIndex}`).toBe(1);
-      } finally {
-        await conn?.end();
-        await cleanup(database);
-      }
+    const cutIndex = createIndexes[tableIndex]!;
+    const database = databaseName();
+    let conn: Connection | undefined;
+    try {
+      await create0031(database);
+      conn = await mysql.createConnection(databaseUrl(base, database));
+      for (const statement of all.slice(0, cutIndex + 1)) await conn.query(statement);
+      await conn.end();
+      conn = undefined;
+      await upgrade(database);
+      conn = await mysql.createConnection(databaseUrl(base, database));
+      await assertDormantAndEmpty(conn);
+      await assertSchemaAndTriggers(conn);
+      const [marker] = await conn.query<Row[]>(
+        "SELECT COUNT(*) AS count FROM schema_migrations WHERE name=?",
+        [MIGRATION_NAME],
+      );
+      expect(Number(marker[0]!.count), `cut ${cutIndex}`).toBe(1);
+    } finally {
+      await conn?.end();
+      await cleanup(database);
     }
   });
 

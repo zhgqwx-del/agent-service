@@ -22,6 +22,7 @@ const ASSETS = new Map([["/", ["index.html", "text/html; charset=utf-8"]],
   ["/environment.js", ["environment.js", "text/javascript; charset=utf-8"]],
   ["/diandi.js", ["diandi.js", "text/javascript; charset=utf-8"]]]);
 const DRINK_PATH = /^\/api\/diandi\/drinks\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/;
+const DRINK_FIELDS = ["amount", "occurred_at", "timezone", "requested"];
 const ENVIRONMENT_ACTIONS = new Set(["start-services", "stop-services", "restart-services",
   "start-infrastructure", "stop-infrastructure", "restart-infrastructure"]);
 const ENVIRONMENT_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -85,6 +86,15 @@ function parseRecordConfig(text) {
     || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value.USER_TOKEN)
     || value.USER_TOKEN.length > 8192) fail(400, "invalid_record_config");
   return { baseUrl: new URL(value.BASE_URL).origin, serviceApiKey: value.USER_TOKEN };
+}
+
+function validDrinkRequest(body) {
+  const hasQuery = record(body) && Object.hasOwn(body, "history_query");
+  return exactKeys(body, hasQuery ? [...DRINK_FIELDS, "history_query"] : DRINK_FIELDS)
+    && typeof body.amount === "string" && typeof body.occurred_at === "string"
+    && typeof body.timezone === "string" && typeof body.requested === "boolean"
+    && (!hasQuery || (body.requested && typeof body.history_query === "string" && body.history_query.trim().length > 0
+      && Buffer.byteLength(body.history_query, "utf8") <= 4096));
 }
 
 function recordResult(value) {
@@ -299,9 +309,7 @@ export async function createChatH5Server({ configPath, recordConfigPath, port = 
         let body;
         if (write) {
           body = await readBody(request);
-          if (!exactKeys(body, ["amount", "occurred_at", "timezone", "requested"])
-            || typeof body.amount !== "string" || typeof body.occurred_at !== "string"
-            || typeof body.timezone !== "string" || typeof body.requested !== "boolean") fail(400, "invalid_record_request");
+          if (!validDrinkRequest(body)) fail(400, "invalid_record_request");
           if (controlAdmitting) fail(503, "environment_not_ready");
           activeChatWrites++; ownsWrite = true;
         }

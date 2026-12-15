@@ -6,6 +6,10 @@ import { advanceSessionAuthorityBinding, captureSessionAuthorityBindingCommand,
 } from "./session-authority-binding.js";
 import { MysqlSessionAuthority, installSessionAuthorityPoolGuard, ownSessionAuthorityMysqlTransport, rollbackSessionAuthorityTransaction, releaseSessionAuthorityConnection } from "./session-authority.js";
 import { captureSessionWriteAdmission, captureSessionLeaseProof, transferSessionWriteAdmission, SessionAuthorityError, type SessionLeaseProof } from "../session-authority.js";
+import {
+  cleanupReceipt, fenceClearedProtectedEvidence, protectedEvidenceCleanupPlan, protectedEvidenceLifecycleTurn, redactProtectedEvidenceTurn,
+  type ProtectedEvidenceCleanupInput, type ProtectedEvidenceSessionScope, type ProtectedEvidenceSessionRef,
+} from "../protected-evidence-cleanup.js";
 import { SESSION_AUTHORITY_MIGRATION, loadActiveSessionAuthorityBinding, assertSessionAuthorityRuntimeConnection,
   assertMysqlSessionAuthorityFingerprint, sessionAuthorityFingerprintStatement } from "./session-authority-schema.js";
 import { readdir, readFile } from "node:fs/promises";
@@ -46,6 +50,8 @@ import {
   SessionStatus as SessionStatusSchema,
   Turn as TurnSchema,
   isCanonicalId,
+  protectedEvidenceLifecycleMetadataKey,
+  protectedEvidenceTurnMetadataKey,
   telemetryCaptureLogsSourceRefSha256,
 } from "@agent-service/protocol";
 import * as PersistedCapture from "../tenant-telemetry-persisted-provider-capture.js";
@@ -72,6 +78,13 @@ import {
   validateTenantTelemetryRetainedSourceProviderTargetRelations,
   type TenantTelemetryRetainedSourceGraphInputs,
 } from "../tenant-telemetry-retained-source-projection.js";
+import {
+  verifyDiandiNativeInputBody,
+  type DiandiNativeInputClaim,
+  type DiandiNativeInputOutcome,
+  type DiandiNativeInputPlan,
+  type DiandiNativeInputScope,
+} from "../diandi-native-input.js";
 import {
   CredentialSourceConflictError,
   FenceError,
@@ -9186,6 +9199,7 @@ export class MysqlSessionStore implements
   private ordinarySessionDeleteGraceSchemaInstalled = false;
   private ordinaryUsageRetentionSchemaInstalled = false;
   private readonly ordinaryDeleteCommitBatches = new WeakSet<CommitBatch>();
+  private readonly nativeDeleteConfirmations = new WeakMap<CommitBatch, () => Promise<void>>();
   private persistedProviderCaptureSchemaInstalled = false;
   private tenantTelemetryRetainedSourceSchemaInstalled = false;
   private tenantTelemetryCaptureCheckpointSchemaInstalled = false;
@@ -39466,6 +39480,63 @@ export class MysqlSessionStore implements
     });
   }
 
+  async listProtectedEvidenceSessions(scope: ProtectedEvidenceSessionScope, opts: { cursor?: string; limit: number }): Promise<Page<ProtectedEvidenceSessionRef>> {
+    const [rows] = await this.pool.query<Row[]>(
+      `SELECT session_id, metadata FROM sessions
+        WHERE tenant_id=? AND user_id=? AND agent_id=? AND agent_version=?
+          AND BINARY tenant_id=BINARY ? AND BINARY user_id=BINARY ? AND BINARY agent_id=BINARY ?
+          AND JSON_EXTRACT(metadata, ?) = CAST('true' AS JSON)
+          AND (? IS NULL OR session_id < ?) ORDER BY session_id DESC LIMIT ?`,
+      [scope.tenantId, scope.userId, scope.agentId, scope.agentVersion, scope.tenantId, scope.userId, scope.agentId,
+        `$.${protectedEvidenceLifecycleMetadataKey}`, opts.cursor ?? null, opts.cursor ?? null, opts.limit + 1]);
+    const data = rows.slice(0, opts.limit).map(row => {
+      const metadata = parse<Session["metadata"]>(row.metadata);
+      const turnId = protectedEvidenceLifecycleTurn(metadata);
+      if (!turnId) throw new Error("protected evidence session binding is missing");
+      return { sessionId: String(row.session_id), turnId, cleanupThroughSeq: cleanupReceipt(metadata)?.throughSeq };
+    });
+    return { data, nextCursor: rows.length > opts.limit ? (data.at(-1)?.sessionId ?? null) : null };
+  }
+
+  async clearProtectedEvidence(input: ProtectedEvidenceCleanupInput) {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query<Row[]>("SELECT tenant_id,user_id,metadata FROM sessions WHERE session_id=? AND BINARY session_id=BINARY ? FOR UPDATE",
+        [input.sessionId, input.sessionId]);
+      const row = rows[0];
+      if (!row || row.tenant_id !== input.tenantId || row.user_id !== input.userId) {
+        await conn.rollback();
+        return null;
+      }
+      const current = parse<Session["metadata"]>(row.metadata);
+      if (protectedEvidenceLifecycleTurn(current) !== input.turnId) {
+        await conn.rollback();
+        return null;
+      }
+      const { receipt, metadata } = protectedEvidenceCleanupPlan(current, input.throughSeq, await this.databaseNow(conn));
+      if (metadata) {
+        const [turns] = await conn.query<Row[]>("SELECT body FROM turns WHERE session_id=? AND turn_id=? FOR UPDATE",
+          [input.sessionId, input.turnId]);
+        if (!turns[0]) throw new Error("protected evidence turn is missing");
+        const cleared = redactProtectedEvidenceTurn(parse<Turn>(turns[0].body), receipt);
+        await conn.query("DELETE FROM items WHERE session_id=? AND turn_id=? AND user_id=?", [input.sessionId, input.turnId, input.userId]);
+        await conn.query(
+          "DELETE FROM events WHERE session_id=? AND user_id=? AND type IN ('item/started','item/completed','turn/started','turn/completed')",
+          [input.sessionId, input.userId]);
+        await conn.query("UPDATE turns SET status=?,stop_reason=?,completed_at_ms=?,body=? WHERE session_id=? AND turn_id=?",
+          [cleared.status, cleared.stopReason, cleared.completedAtMs, json(cleared), input.sessionId, input.turnId]);
+        await conn.query("UPDATE sessions SET metadata=?,status=?,title=NULL,updated_at_ms=? WHERE session_id=?",
+          [json(metadata), json({ type: "idle" }), Date.parse(receipt.resetAt), input.sessionId]);
+      }
+      await conn.commit();
+      return receipt;
+    } catch (error) {
+      await conn.rollback().catch(() => {});
+      throw error;
+    } finally { conn.release(); }
+  }
+
   // ---------- tenant telemetry lifecycle activation and artifact inventory ----------
   private requireTenantTelemetryRefKey(): Buffer {
     if (!this.tenantTelemetrySchemaInstalled) {
@@ -46185,18 +46256,23 @@ export class MysqlSessionStore implements
       (write_operation_sha256,tenant_id,source_session_ref_sha256,source_turn_ref_sha256,source_item_ref_sha256,source_step_index,source_event_seq,fence_token,begin_last_seq,end_last_seq,event_count,business_batch_sha256,receipt_sha256,receipt_json)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,[r.writeOperationSha256,r.tenantId,r.sourceSessionRefSha256,r.sourceTurnRefSha256,r.sourceItemRefSha256,r.sourceStepIndex,r.sourceEventSeq,r.fenceToken,r.beginLastSeq,r.endLastSeq,r.eventCount,r.businessBatchSha256,r.receiptSha256,json(r)]);
   }
-  async commitOrdinarySessionDelete(batch: CommitBatch): Promise<CommitResult> {
+  async commitOrdinarySessionDelete(batch: CommitBatch, confirmNativeDeletion?: () => Promise<void>): Promise<CommitResult> {
     assertNoCallerOrdinaryDeleteOrigin(batch.lifecycle);
     if (batch.lifecycle?.type !== "tombstone" || batch.lifecycle.purgeAfterMs != null) {
       throw new Error("ordinary DELETE requires an unscheduled tombstone");
     }
     assertTombstoneEvent(batch);
+    if (Boolean(batch.diandiNativeDeletion) !== Boolean(confirmNativeDeletion)) {
+      throw new Error("Native chat cleanup requires both a scoped write and a control confirmation");
+    }
     const marked = { ...batch }; transferSessionWriteAdmission(batch, marked);
     this.ordinaryDeleteCommitBatches.add(marked);
+    if (confirmNativeDeletion) this.nativeDeleteConfirmations.set(marked, confirmNativeDeletion);
     try {
       return await this.commit(marked);
     } finally {
       this.ordinaryDeleteCommitBatches.delete(marked);
+      this.nativeDeleteConfirmations.delete(marked);
     }
   }
 
@@ -46219,12 +46295,13 @@ export class MysqlSessionStore implements
     const webhookContext=this.tenantWebhookCommitContexts.get(batch);
     assertNoCallerOrdinaryDeleteOrigin(batch.lifecycle);
     const ordinaryDeleteGraceOrigin = this.ordinaryDeleteCommitBatches.has(batch);
+    const confirmNativeDeletion = this.nativeDeleteConfirmations.get(batch);
     assertPureFenceClaim(batch);
     assertTombstoneEvent(batch);
     assertCommitResourceOwnership(batch);
     assertBlobBindingsMatch(batch.items, batch.blobBindings);
       const [rows] = await conn.query<Row[]>(
-        `SELECT tenant_id, user_id, status, last_seq, fence_token, usage_json, archived_at_ms,
+        `SELECT tenant_id, user_id, status, last_seq, fence_token, usage_json, archived_at_ms, metadata,
                 deleted_at_ms, purge_after_ms, deletion_generation
            FROM sessions WHERE session_id=? FOR UPDATE`,
         [batch.sessionId],
@@ -46234,6 +46311,7 @@ export class MysqlSessionStore implements
       const tenantId = head.tenant_id as string;
       const userId = head.user_id as string;
       await this.lockActiveSubjectGate(conn, tenantId, userId, Date.now(), batch.sessionId);
+      batch = fenceClearedProtectedEvidence(parse<Session["metadata"]>(head.metadata), batch);
       const expectedOwner = batch.lifecycle ?? batch.fenceClaim;
       if (expectedOwner && (expectedOwner.tenantId !== tenantId || expectedOwner.userId !== userId)) {
         throw new SessionGoneError(batch.sessionId);
@@ -46328,32 +46406,37 @@ export class MysqlSessionStore implements
           throw new Error("idempotency scope does not match the locked session");
         }
         const keyParams = [tenantId, userId, batch.sessionId, receipt.key];
-        const [idemRows] = await conn.query<Row[]>(
-          "SELECT value, request_hash, expires_at_ms FROM idempotency_keys WHERE tenant_id=? AND user_id=? AND session_id=? AND idem_key=? FOR UPDATE",
-          keyParams,
-        );
-        const existing = idemRows[0];
-        const now = Date.now();
-        // A legacy runner completes a reservation with an unconditional UPDATE by primary key. Do
-        // not replace even an expired pending row: that delayed UPDATE could otherwise overwrite the
-        // new completed receipt. Operations may delete pending rows after all legacy runners exit.
-        if (existing && existing.value == null) {
-          throw new IdempotencyPendingError(Number(existing.expires_at_ms));
-        }
-        if (existing && Number(existing.expires_at_ms) >= now && existing.value != null) {
-          const stored: IdempotencyReceipt = {
-            requestHash: existing.request_hash == null ? undefined : String(existing.request_hash),
-            value: parse(existing.value),
-            expiresAtMs: Number(existing.expires_at_ms),
-          };
-          if (!stored.requestHash || stored.requestHash === receipt.requestHash) throw new IdempotencyReplayError(stored);
-          throw new IdempotencyMismatchError(stored);
-        }
-        // New code never creates pending rows. An expired completed receipt is safe to replace.
-        if (existing) {
+        const valueParams = [receipt.requestHash, json(receipt.value), receipt.expiresAtMs];
+        try {
+          // Locking a missing key first can deadlock independent sessions that insert into the
+          // same InnoDB index gap. The receipt and turn are still published by one commit.
           await conn.query(
-            "DELETE FROM idempotency_keys WHERE tenant_id=? AND user_id=? AND session_id=? AND idem_key=?",
+            "INSERT INTO idempotency_keys (tenant_id, user_id, session_id, idem_key, request_hash, value, expires_at_ms) VALUES (?,?,?,?,?,?,?)",
+            [...keyParams, ...valueParams],
+          );
+        } catch (error) {
+          if ((error as { code?: string }).code !== "ER_DUP_ENTRY") throw error;
+          const [idemRows] = await conn.query<Row[]>(
+            "SELECT value, request_hash, expires_at_ms FROM idempotency_keys WHERE tenant_id=? AND user_id=? AND session_id=? AND idem_key=? FOR UPDATE",
             keyParams,
+          );
+          const existing = idemRows[0];
+          if (!existing) throw error;
+          // A legacy runner can still finish a pending reservation with an unconditional UPDATE.
+          if (existing.value == null) throw new IdempotencyPendingError(Number(existing.expires_at_ms));
+          if (Number(existing.expires_at_ms) >= Date.now()) {
+            const stored: IdempotencyReceipt = {
+              requestHash: existing.request_hash == null ? undefined : String(existing.request_hash),
+              value: parse(existing.value),
+              expiresAtMs: Number(existing.expires_at_ms),
+            };
+            if (!stored.requestHash || stored.requestHash === receipt.requestHash) throw new IdempotencyReplayError(stored);
+            throw new IdempotencyMismatchError(stored);
+          }
+          // An expired completed receipt can be replaced under its current row lock.
+          await conn.query(
+            "UPDATE idempotency_keys SET request_hash=?, value=?, expires_at_ms=? WHERE tenant_id=? AND user_id=? AND session_id=? AND idem_key=?",
+            [...valueParams, ...keyParams],
           );
         }
       }
@@ -46525,6 +46608,23 @@ export class MysqlSessionStore implements
         }else await conn.query("INSERT INTO events (session_id, seq, user_id, type, body, emitted_at_ms) VALUES ?",[events.map((e) => [batch.sessionId, e.seq, userId, e.type, json(e), e.emittedAtMs])]);
       }
       if(!this.persistedProviderCaptureSchemaInstalled)for (const it of items ?? []) await upsertItem(conn, it, userId, existingResources.itemIds.has(it.id));
+      if (batch.diandiNativeInput) {
+        const plan = batch.diandiNativeInput;
+        const item = items?.find(candidate => candidate.id === plan.itemId);
+        if (!item || existingResources.itemIds.has(plan.itemId) || plan.sessionId !== batch.sessionId
+          || plan.tenantId !== tenantId || plan.ownerId !== userId || batch.lifecycle || delegatedProjection
+          || turn?.id !== item.turnId || !verifyDiandiNativeInputBody(plan, item)) {
+          throw new Error("Native input journal requires the new session-owned user item");
+        }
+        await conn.execute(
+          `INSERT INTO diandi_native_input_journal
+             (item_id, session_id, tenant_id, owner_id, entity_id, source_system_id, source_id, source_group_id,
+              idempotency_key, payload_sha256, created_at_ms, available_at_ms)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [plan.itemId, plan.sessionId, tenantId, userId, plan.entityId, plan.sourceSystemId, plan.sourceId,
+            plan.sourceGroupId, plan.idempotencyKey, plan.payloadSha256, plan.createdAtMs, plan.createdAtMs],
+        );
+      }
       for (const blobId of blobsToReady) {
         const binding = bindings.find((candidate) => candidate.blobId === blobId)!;
         const [updated] = await conn.query<mysql.ResultSetHeader>(
@@ -46558,13 +46658,6 @@ export class MysqlSessionStore implements
           ])],
         );
         for (const { billing } of stagedUsage) await insertBillingUsageFact(conn, billing);
-      }
-      if (batch.idempotency) {
-        const receipt = batch.idempotency;
-        await conn.query(
-          "INSERT INTO idempotency_keys (tenant_id, user_id, session_id, idem_key, request_hash, value, expires_at_ms) VALUES (?,?,?,?,?,?,?)",
-          [tenantId, userId, batch.sessionId, receipt.key, receipt.requestHash, json(receipt.value), receipt.expiresAtMs],
-        );
       }
       if (batch.lifecycle?.type === "tombstone") {
         const generation = batch.lifecycle.deletionGeneration;
@@ -46671,6 +46764,20 @@ export class MysqlSessionStore implements
         }
       }
       if (webhookStage) await webhookStage.finish();
+      const nativeDeletion = batch.diandiNativeDeletion;
+      if (nativeDeletion) {
+        if (!confirmNativeDeletion || !ordinaryDeleteGraceOrigin || batch.lifecycle?.type !== "tombstone" || delegatedProjection
+          || nativeDeletion.tenantId !== tenantId || nativeDeletion.ownerId !== userId) {
+          throw new Error("Native chat cleanup requires the owned ordinary session tombstone");
+        }
+        await conn.execute(`UPDATE items i STRAIGHT_JOIN diandi_native_input_journal j ON i.item_id=j.item_id
+          SET j.state='suppressed', j.memory_operation_id=NULL
+          WHERE i.session_id=? AND j.session_id=? AND j.tenant_id=? AND j.owner_id=? AND j.source_system_id=?`,
+        [batch.sessionId, batch.sessionId, tenantId, userId, nativeDeletion.sourceSystemId]);
+        // Confirm the independent gate only after local validation and while the session lock is
+        // held. A failed local COMMIT is repaired from that gate before a recovered Runner serves.
+        await confirmNativeDeletion();
+      }
       const result = {
         events,
         lastSeq: seq,
@@ -47012,6 +47119,81 @@ export class MysqlSessionStore implements
       return opts.newestFirst ? items.reverse() : items;
     });
   }
+  async verifyDiandiNativeInputJournal(): Promise<void> {
+    await this.pool.query(`SELECT item_id, session_id, tenant_id, owner_id, entity_id, source_system_id, source_id,
+      source_group_id, idempotency_key, payload_sha256, created_at_ms, available_at_ms, state, attempts, memory_operation_id
+      FROM diandi_native_input_journal LIMIT 0`);
+    const [foreignKeys] = await this.pool.query<Row[]>(`SELECT key_column.CONSTRAINT_NAME
+      FROM information_schema.KEY_COLUMN_USAGE key_column
+      JOIN information_schema.REFERENTIAL_CONSTRAINTS foreign_key
+        ON foreign_key.CONSTRAINT_SCHEMA=key_column.CONSTRAINT_SCHEMA
+       AND foreign_key.CONSTRAINT_NAME=key_column.CONSTRAINT_NAME
+       AND foreign_key.TABLE_NAME=key_column.TABLE_NAME
+      WHERE key_column.TABLE_SCHEMA=DATABASE() AND key_column.TABLE_NAME='diandi_native_input_journal'
+        AND key_column.COLUMN_NAME='item_id' AND key_column.REFERENCED_TABLE_SCHEMA=DATABASE()
+        AND key_column.REFERENCED_TABLE_NAME='items' AND key_column.REFERENCED_COLUMN_NAME='item_id'
+        AND foreign_key.DELETE_RULE='CASCADE'`);
+    if (foreignKeys.length !== 1) throw new Error("Native input journal requires an item deletion cascade");
+  }
+
+  async claimDiandiNativeInput(scope: DiandiNativeInputScope, nowMs: number): Promise<DiandiNativeInputClaim | undefined> {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query<Row[]>(`SELECT item_id, session_id, entity_id, source_id, source_group_id,
+        idempotency_key, payload_sha256, created_at_ms, attempts
+        FROM diandi_native_input_journal
+        WHERE tenant_id=? AND owner_id=? AND source_system_id=? AND state='pending' AND available_at_ms<=?
+        ORDER BY available_at_ms,item_id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      [scope.tenantId, scope.ownerId, scope.sourceSystemId, nowMs]);
+      const row = rows[0];
+      let claim: DiandiNativeInputClaim | undefined;
+      if (row) {
+        const attempts = Number(row.attempts) + 1;
+        // A crash leaves a durable retry time. An acknowledgement can only settle its own attempt.
+        const availableAtMs = nowMs + Math.min(30_000, 5_000 + (attempts - 1) * 1_000);
+        await conn.execute(`UPDATE diandi_native_input_journal SET attempts=?, available_at_ms=? WHERE item_id=?`,
+          [attempts, availableAtMs, row.item_id]);
+        claim = {
+          ...scope, itemId: String(row.item_id), sessionId: String(row.session_id), entityId: String(row.entity_id),
+          sourceId: String(row.source_id), sourceGroupId: String(row.source_group_id),
+          idempotencyKey: String(row.idempotency_key), payloadSha256: String(row.payload_sha256),
+          createdAtMs: Number(row.created_at_ms), attempts,
+        };
+      }
+      await conn.commit();
+      return claim;
+    } catch (error) {
+      await conn.rollback().catch(() => {});
+      throw error;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async readDiandiNativeInputRecoveryPlan(scope: DiandiNativeInputScope, sourceId: string): Promise<DiandiNativeInputPlan | undefined> {
+    const [rows] = await this.pool.query<Row[]>(`SELECT item_id, session_id, entity_id, source_group_id,
+      idempotency_key, payload_sha256, created_at_ms
+      FROM diandi_native_input_journal
+      WHERE tenant_id=? AND owner_id=? AND source_system_id=? AND source_id=? AND state IN ('pending','applied')
+      LIMIT 2`, [scope.tenantId, scope.ownerId, scope.sourceSystemId, sourceId]);
+    if (rows.length > 1) throw new Error("Native chat recovery source identity is ambiguous");
+    const row = rows[0];
+    if (!row) return;
+    return {
+      ...scope, sourceId, itemId: String(row.item_id), sessionId: String(row.session_id), entityId: String(row.entity_id),
+      sourceGroupId: String(row.source_group_id), idempotencyKey: String(row.idempotency_key),
+      payloadSha256: String(row.payload_sha256), createdAtMs: Number(row.created_at_ms),
+    };
+  }
+
+  async settleDiandiNativeInput(claim: DiandiNativeInputClaim, outcome: DiandiNativeInputOutcome): Promise<void> {
+    await this.pool.execute(`UPDATE diandi_native_input_journal SET state=?, memory_operation_id=?
+      WHERE item_id=? AND tenant_id=? AND owner_id=? AND source_system_id=? AND state='pending' AND attempts=?`,
+    [outcome.state, outcome.state === "applied" ? outcome.operationId : null,
+      claim.itemId, claim.tenantId, claim.ownerId, claim.sourceSystemId, claim.attempts]);
+  }
+
   async getItem(sessionId: string, itemId: string) {
     return this.withConsistentRead(async (conn) => {
       const [rows] = await conn.query<Row[]>(
@@ -59759,6 +59941,9 @@ export class MysqlSessionStore implements
           || !Number.isSafeInteger(parsed.lastSeq)
           || parsed.lastSeq < 1
         ) throw new UserDataExportIntegrityError("data export session ownership is invalid");
+        if (Object.hasOwn(parsed.metadata, protectedEvidenceTurnMetadataKey)) {
+          throw new UserDataExportIntegrityError("data export cannot capture protected evidence sessions");
+        }
         return {
           row,
           value: parsed,

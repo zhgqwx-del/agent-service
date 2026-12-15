@@ -35,7 +35,19 @@ const reportDir = resolve(ROOT, ".local-run");
 // Preserve existing store report names; runner files may share their basename with a store suite.
 // Keep both execution records instead of letting the later layer silently overwrite the first.
 const reportName = storeSuite ? relativeTestFile.split("/").at(-1) : relativeTestFile.replaceAll("/", "__");
-const variant = process.env.AGENT_SERVICE_DIANDI_002 === "1" ? ".diandi-002" : "";
+const variant = process.env.AGENT_SERVICE_DIANDI_019 === "1" ? ".diandi-019"
+  : process.env.AGENT_SERVICE_DIANDI_015 === "1" ? ".diandi-015"
+  : process.env.AGENT_SERVICE_DIANDI_013 === "1" ? ".diandi-013"
+  : process.env.AGENT_SERVICE_DIANDI_012 === "1" ? ".diandi-012"
+  : process.env.AGENT_SERVICE_DIANDI_011 === "1" ? ".diandi-011"
+  : process.env.AGENT_SERVICE_DIANDI_010 === "1" ? ".diandi-010"
+  : process.env.AGENT_SERVICE_DIANDI_009 === "1" ? ".diandi-009"
+  : process.env.AGENT_SERVICE_DIANDI_008 === "1" ? ".diandi-008"
+  : process.env.AGENT_SERVICE_DIANDI_007 === "1" ? ".diandi-007"
+  : process.env.AGENT_SERVICE_DIANDI_005 === "1" ? ".diandi-005"
+  : process.env.AGENT_SERVICE_DIANDI_004 === "1" ? ".diandi-004"
+  : process.env.AGENT_SERVICE_DIANDI_003 === "1" ? ".diandi-003"
+  : process.env.AGENT_SERVICE_DIANDI_002 === "1" ? ".diandi-002" : "";
 const reportFile = resolve(reportDir, `${reportName}${variant}.json`);
 await mkdir(reportDir, { recursive: true });
 

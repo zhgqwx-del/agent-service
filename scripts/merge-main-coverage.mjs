@@ -2,6 +2,7 @@ import { copyFile, mkdir, readdir } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import { REQUIRED_COVERAGE_GROUPS, REQUIRED_COVERAGE_TEST_FILES } from "./required-coverage-suites.mjs";
+import { loadMainCoverageTimings, planMainCoverageShards } from "./lib/main-coverage-balance.mjs";
 import { assertMainCoverage, assertMainMergedAssertions, assertMainShardReport, assertMainShardUnion, assertNativeMergeExit, assertReceipt, assertSameSet, check, discoveryFiles } from "./lib/main-coverage-proof.mjs";
 import { ROOT, assertFreshFile, assertNoSymlink, createJson, createOwnedDirectory, nativeEnvironment, parseArguments, runVitest, sourceIdentity, stableFile, stableJson } from "./lib/main-coverage-runtime.mjs";
 
@@ -20,6 +21,7 @@ async function main() {
   const reports = [];
   const rawReports = [];
   let expectedDiscovery;
+  let assignments;
   for (let shard = 1; shard <= 3; shard++) {
     const directory = path.join(artifacts, `main-coverage-shard-${shard}`);
     await assertNoSymlink(directory);
@@ -38,13 +40,18 @@ async function main() {
     }
     const discovery = discoveryFiles(JSON.parse(bound["discovery.json"].bytes.toString("utf8")), ROOT);
     if (expectedDiscovery) assertSameSet(discovery, expectedDiscovery, "discovery_disagreement");
-    else expectedDiscovery = discovery;
+    else {
+      expectedDiscovery = discovery;
+      assignments = planMainCoverageShards(discovery, loadMainCoverageTimings().durationsMs);
+    }
     const rawReport = JSON.parse(bound["tests.json"].bytes.toString("utf8"));
     rawReports.push(rawReport);
-    reports.push(assertMainShardReport(rawReport, {
+    const report = assertMainShardReport(rawReport, {
       root: ROOT, discovery, requiredFiles: REQUIRED_COVERAGE_TEST_FILES,
       startedAtMs: receipt.startedAtMs, finishedAtMs: receipt.finishedAtMs,
-    }));
+    });
+    assertSameSet(report.files, assignments[shard - 1].files, "assigned_shard_files");
+    reports.push(report);
     const destination = path.join(blobDirectory, `shard-${shard}.json`);
     await copyFile(path.join(directory, "blob.json"), destination, constants.COPYFILE_EXCL);
     check(JSON.stringify((await stableFile(destination)).digest) === JSON.stringify(bound["blob.json"].digest), "blob_copy_changed");
