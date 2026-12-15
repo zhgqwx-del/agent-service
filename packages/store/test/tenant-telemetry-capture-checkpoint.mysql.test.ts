@@ -473,6 +473,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
       finally { await f.close(); }
     }));
 
+    // CI 49255535228 took about 25 s to prepare this case's cold MySQL fixture.
     it("serializes two independent MySQL pools on the same existing anchor into create plus exact replay", runCase(async scope => {
       const f = await fixture(scope, true);
       let second: MysqlSessionStore | undefined;
@@ -491,7 +492,7 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
         expect(headers).toHaveLength(1);
       } catch (error) { scope.failed = true; throw error; }
       finally { await f.close(); }
-    }));
+    }), 45_000);
 
     it("includes an actual reserved source without treating its in-process adapter result as external proof", runCase(async scope => {
       const f = await fixture(scope, true);

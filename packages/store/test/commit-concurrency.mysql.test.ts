@@ -215,23 +215,37 @@ describeMysql("MysqlSessionStore independent commit concurrency", () => {
     } finally { barrier.dispose(); for (const undo of restore) undo(); }
   }
 
-  it("commits two independent sessions after both RR transactions reach their first item INSERT without retry", async () => {
+  it("commits two independent sessions and their scoped receipts after both RR transactions reach their first item INSERT without retry", async () => {
     const tenant = `tenant_commit_${randomBytes(6).toString("hex")}`;
     const a = preparedBatch(mkSession(tenant, "same-user"), "independent-a");
     const b = preparedBatch(mkSession(tenant, "same-user"), "independent-b");
+    const key = "shared-first-turn-key";
+    const expiresAtMs = Date.now() + 60_000;
+    const cases = [{ prepared: a, requestHash: "a".repeat(64) }, { prepared: b, requestHash: "b".repeat(64) }];
+    for (const { prepared: h, requestHash } of cases) {
+      const { id: sessionId, tenantId, userId } = h.session;
+      h.turn.idempotencyKey = key;
+      h.batch.idempotency = { scope: { tenantId, userId, sessionId }, key, requestHash,
+        value: { turnId: h.turn.id, sessionId }, expiresAtMs };
+    }
     await first!.createSession(a.session); await second!.createSession(b.session);
     await authorizePrepared(first!, a); await authorizePrepared(second!, b);
     const outcomes = await concurrent(a, b);
     // Native InnoDB failures remain failures: no retry, fixture error suppression or SQL fake.
     expect(outcomes.map(outcomeSummary), JSON.stringify(outcomes.map(outcomeSummary)))
       .toEqual([{ status: "fulfilled" }, { status: "fulfilled" }]);
-    for (const [index, h] of [a, b].entries()) {
+    for (const [index, { prepared: h, requestHash }] of cases.entries()) {
       const outcome = outcomes[index]!;
       if (outcome.status !== "fulfilled") throw new Error("independent commit did not complete");
       await assertCommitted(h, outcome.value);
+      const { id: sessionId, tenantId, userId } = h.session;
+      expect(await first!.getIdempotencyKey({ tenantId, userId, sessionId }, key))
+        .toEqual({ requestHash, value: { turnId: h.turn.id, sessionId }, expiresAtMs });
     }
-    const [counts] = await inspect!.query<RowDataPacket[]>("SELECT (SELECT COUNT(*) FROM items) AS items,(SELECT COUNT(*) FROM turns) AS turns,(SELECT COUNT(*) FROM approvals) AS approvals,(SELECT COUNT(*) FROM events) AS events");
-    expect(counts[0]).toMatchObject({ items: 2, turns: 2, approvals: 2, events: 8 });
+    const [counts] = await inspect!.query<RowDataPacket[]>(`SELECT (SELECT COUNT(*) FROM items) AS items,
+      (SELECT COUNT(*) FROM turns) AS turns,(SELECT COUNT(*) FROM approvals) AS approvals,
+      (SELECT COUNT(*) FROM events) AS events,(SELECT COUNT(*) FROM idempotency_keys) AS receipts`);
+    expect(counts[0]).toMatchObject({ items: 2, turns: 2, approvals: 2, events: 8, receipts: 2 });
   }, 30_000);
 
   it.each(["item", "turn", "approval"] as const)("keeps exactly one global %s owner and rolls the other session back completely", async (kind) => {

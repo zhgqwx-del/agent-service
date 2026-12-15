@@ -1,5 +1,5 @@
 import { memoryAuthorityStore, MemoryAuthorityFixture } from "./session-authority-fixture.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { addUsage, ApiError, emptyUsage, type AgentDefinition, type Approval, type Event, type Item, type Principal, type Turn, type Usage } from "@agent-service/protocol";
 import {
   FenceError,
@@ -20,6 +20,7 @@ import {
   SessionHost,
   LifecycleOutboxDispatcher,
   StaticToolRegistry,
+  evidenceBundleId,
   newId,
   projectItems,
   sha256,
@@ -30,6 +31,7 @@ import {
   type RunnerTool,
   type SessionHostDeps,
   type Summariser,
+  type TurnEvidenceAuthority,
 } from "../src/index.js";
 import { ScriptedEngine, type ScriptStep } from "./fake-engine.js";
 
@@ -98,6 +100,7 @@ interface SetupExtras {
   logger?: Pick<Console, "info" | "warn" | "error">;
   engine?: AgentEngine;
   onOwnershipLost?: () => void;
+  turnEvidence?: SessionHostDeps["turnEvidence"];
 }
 
 interface OwnershipLossTestState {
@@ -144,6 +147,7 @@ async function setup(script: ScriptStep[], agentPatch: Partial<AgentDefinition> 
     config: { runnerId: "r1", runnerAddr: "127.0.0.1:1", leaseTtlMs: 2000, leaseHoldMs: 50, approvalTtlMs: 5000, ...cfg },
     logger: extras.logger ?? { info: () => {}, warn: () => {}, error: () => {} },
     onOwnershipLost: extras.onOwnershipLost,
+    turnEvidence: extras.turnEvidence,
   });
   const session = await host.createSession(principal, { agentId: agent.id, metadata: {} });
   const events: Event[] = [];
@@ -161,6 +165,86 @@ const waitIdle = async (h: { store: MemorySessionStore; session: { id: string } 
   }
   throw new Error("turn did not finish");
 };
+
+describe("SessionHost deterministic protected reply", () => {
+  const reply = "无法确定。";
+  const authority: TurnEvidenceAuthority = {
+    publicMetadata: {},
+    assertDestination: () => { throw new Error("The model must not be dispatched."); },
+    register: async () => {},
+    prepare: async () => ({ bundleId: "bound-bundle", canonicalInjection: "protected history", deterministicReply: reply }),
+  };
+  const request = { input: [{ type: "text" as const, text: "protected question" }], stream: false, busyPolicy: "reject" as const, metadata: {} };
+  const options = { idempotencyKey: "protected-question", evidenceAuthority: authority };
+
+  it("binds and revalidates the evidence before atomically completing without model usage", async () => {
+    const store = memoryAuthorityStore();
+    const commit = vi.spyOn(store, "commit");
+    let allowed = true;
+    let boundBeforeValidation: string | undefined;
+    const h = await setup([], { tools: [] }, {}, { store, turnEvidence: {
+      validate: async (_principal, session) => {
+        const current = (await store.listTurns(session.id, { limit: 1 })).data[0];
+        boundBeforeValidation = current && evidenceBundleId(current);
+        return allowed;
+      },
+    } });
+    const { turn } = await h.host.startTurn(principal, h.session.id, request, options);
+    const session = await waitIdle(h);
+    const completed = (await store.getTurn(session.id, turn.id))!;
+    expect(boundBeforeValidation).toBe("bound-bundle");
+    expect(completed).toMatchObject({ status: "completed", stopReason: "end_turn", steps: 0, usage: emptyUsage() });
+    expect(h.engine.received).toHaveLength(0);
+    expect(store.usageLedger).toHaveLength(0);
+    expect((await store.listItems(session.id, { turnId: turn.id, limit: 20 })).filter(item => item.type === "agentMessage"))
+      .toEqual([expect.objectContaining({ status: "completed", phase: "finalAnswer", text: reply })]);
+    expect(commit.mock.calls.map(([batch]) => batch).find(batch => batch.events?.some(event => event.type === "turn/completed"))).toMatchObject({
+      items: [expect.objectContaining({ type: "agentMessage", text: reply })],
+      events: [expect.objectContaining({ type: "item/completed" }), expect.objectContaining({ type: "turn/completed" }),
+        expect.objectContaining({ type: "session/status/changed" })],
+    });
+    const hot: Event[] = [];
+    const unsubscribe = await h.bus.subscribe(session.id, event => hot.push(event), { afterSeq: 0 });
+    unsubscribe();
+    expect(hot.some(event => event.type === "item/completed" && event.item.type === "agentMessage")).toBe(false);
+    await h.host.assertEvidenceOutput(principal, session);
+    allowed = false;
+    await expect(h.host.assertEvidenceOutput(principal, session)).rejects.toThrow("Protected evidence is unavailable.");
+    expect(await h.host.projectEvidenceTurn(principal, session, completed)).toMatchObject({ status: "failed", stopReason: "error" });
+  });
+
+  it("discards direct output when the fresh validation denies the bound bundle", async () => {
+    const validate = vi.fn(async () => false);
+    const h = await setup([], { tools: [] }, {}, { turnEvidence: { validate } });
+    const { turn } = await h.host.startTurn(principal, h.session.id, request, options);
+    await waitIdle(h);
+    expect(validate).toHaveBeenCalledOnce();
+    expect(await h.store.getTurn(h.session.id, turn.id)).toMatchObject({ status: "failed", stopReason: "error" });
+    expect(await h.store.listItems(h.session.id, { turnId: turn.id, limit: 20 })).toEqual([expect.objectContaining({ type: "userMessage" })]);
+    expect(h.engine.received).toHaveLength(0);
+    expect(h.store.usageLedger).toHaveLength(0);
+  });
+
+  it("blocks a direct reply when lifecycle cleanup cancels validation before the reply is written", async () => {
+    const validationStarted = Promise.withResolvers<AbortSignal>();
+    const h = await setup([], { tools: [] }, {}, { turnEvidence: {
+      validate: async (_principal, _session, _bundle, signal) => {
+        if (!signal) return false;
+        validationStarted.resolve(signal);
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        return true; // A late acknowledgement must not reopen the closed write admission.
+      },
+    } });
+    const { turn } = await h.host.startTurn(principal, h.session.id, request, options);
+    const validating = await validationStarted.promise;
+    await h.host.settleProtectedEvidenceCleanup(principal, h.session.id, turn.id, AbortSignal.timeout(1_000));
+    await waitIdle(h);
+    expect(validating.aborted).toBe(true);
+    expect(await h.store.getTurn(h.session.id, turn.id)).toMatchObject({ status: "failed", stopReason: "error" });
+    expect(await h.store.listItems(h.session.id, { turnId: turn.id, limit: 20 })).toEqual([expect.objectContaining({ type: "userMessage" })]);
+    expect(h.engine.received).toHaveLength(0);
+  });
+});
 
 class CountingLeaseStore extends MemoryAuthorityFixture {
   renewCalls = 0;

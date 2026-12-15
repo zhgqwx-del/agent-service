@@ -86,6 +86,10 @@
         <label class="diandi-label" for="diandi-amount">饮水量</label>
         <div class="diandi-amount"><input id="diandi-amount" type="number" inputmode="decimal" min="0.001" max="10000000" step="0.001" placeholder="300" required><span>mL</span></div>
         <label class="diandi-choice"><input id="diandi-request-feedback" type="checkbox"> 保存后请 Agent 反馈</label>
+        <div class="diandi-history" id="diandi-history" hidden>
+          <label class="diandi-label" for="diandi-history-query">历史饮水问题（选填）</label>
+          <textarea id="diandi-history-query" rows="2" maxlength="4096" autocomplete="off" placeholder="之前那次 0.631 升是什么时候？" disabled></textarea>
+        </div>
         <p id="diandi-form-error" class="diandi-error" role="alert" hidden></p>
         <button class="send-button diandi-submit" type="submit">保存</button>
       </form>

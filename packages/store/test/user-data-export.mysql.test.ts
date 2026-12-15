@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { emptyUsage, type Item, type Turn } from "@agent-service/protocol";
+import { emptyUsage, protectedEvidenceTurnMetadataKey, type Item, type Turn } from "@agent-service/protocol";
 import type { RowDataPacket } from "mysql2/promise";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -386,6 +386,23 @@ if (process.env.AGENT_SERVICE_INTEGRATION) {
         })).toBe(true);
       } finally {
         await conn.end();
+        await store.close();
+      }
+    }));
+
+    it("refuses snapshots for protected evidence sessions", runCase(async () => {
+      const store = await openStore(6);
+      const tenantId = `tenant_export_protected_${randomUUID()}`;
+      const userId = `user_${randomUUID()}`;
+      try {
+        await activatePolicy(store, tenantId);
+        await store.createSession({ ...mkSession(tenantId, userId),
+          metadata: { [protectedEvidenceTurnMetadataKey]: newId("turn") } });
+        const request = await store.requestUserDataExport(exportInput(tenantId, userId, "protected"));
+        const authorization = await claimRequest(store, request.requestId);
+        await expect(store.captureAndSealUserDataExportSnapshot(authorization))
+          .rejects.toThrow("data export cannot capture protected evidence sessions");
+      } finally {
         await store.close();
       }
     }));

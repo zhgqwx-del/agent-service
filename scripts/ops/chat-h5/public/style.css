@@ -319,6 +319,8 @@ button[hidden],[hidden]{display:none!important}
 .diandi-amount span{color:#56685e;font-size:14px}
 .diandi-choice{display:flex;align-items:center;gap:8px;min-height:44px;margin-top:8px;font-size:14px}
 .diandi-choice input{width:17px;height:17px;accent-color:var(--green)}
+.diandi-history{margin:4px 0 8px}
+.diandi-history textarea{width:100%;min-height:64px;resize:vertical;padding:10px 12px;border:1px solid #d8e1d6;border-radius:9px;background:transparent;color:inherit;font:inherit;font-size:14px;line-height:1.5}
 .diandi-submit{width:100%;justify-content:center;margin-top:12px}
 .diandi-dialog .send-button,.diandi-result-actions .subtle-button{min-height:40px}
 .diandi-result[data-saved=true] .diandi-summary{border-color:#d7e9d9;background:#eff6ed}

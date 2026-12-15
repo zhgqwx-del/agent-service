@@ -520,5 +520,6 @@ export async function createLocalEnvironmentDriver({ profilePath }) {
   }
   function setIdleProbe(callback) { setHooks({ checkIdle: callback }); }
   function detach() { need(!busy, "environment_action_busy"); for (const entry of Object.values(entries)) entry.child?.unref(); }
-  return { snapshot, inspect, capabilities, checkIdle, perform, setHooks, setIdleProbe, detach };
+  function waitForPendingPersistence() { return persistenceTail; }
+  return { snapshot, inspect, capabilities, checkIdle, perform, setHooks, setIdleProbe, detach, waitForPendingPersistence };
 }

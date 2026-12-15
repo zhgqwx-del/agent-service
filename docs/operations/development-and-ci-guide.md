@@ -128,7 +128,7 @@ VM 包带完整目标平台 production 依赖、migrations、manifest 和 role u
 
 | job | 范围 |
 | --- | --- |
-| `test-main` ×3 | 原生 Vitest 分片；片级仅证明 collection，保留 raw/blob/discovery/receipt。 |
+| `test-main` ×3 | 原生 Vitest 按历史文件耗时分片，保留 raw/blob/discovery/receipt。 |
 | `test-main-merge` | 同 run/attempt/SHA 三片精确并集与官方 coverage merge；执行全局及 implementation floors。 |
 | `test-history-shard` ×3 | 三个独立历史集合，逐文件非零、零 skip。 |
 | `test-history` | 历史并集证明，保留各 raw；不是一次单进程运行。 |
@@ -138,6 +138,10 @@ VM 包带完整目标平台 production 依赖、migrations、manifest 和 role u
 | `test` | exact required dependencies 全部 success；failure/cancelled/skipped 不放行。 |
 
 main 全局 statements/branches/functions/lines 阈值为 72/61/68/76；MySQL store/Redis lease/Redis purge/Pi engine 的 line floor 为 40/40/60/30。required 具名 group 是同一集合的重叠子集，不重复计数。main 的专用 profile skip 另按冻结清单说明，history 无 skip。最终统计查该 SHA 的原报告与 PROGRESS，不复制旧数。
+
+三个主分片从完整的 Vitest 发现清单和同一份[已提交的历史计时](../../scripts/main-coverage-timings.json)分配文件，分片采集与汇总分别验证实际文件分配。计时取该清单所标注的 run 和 attempt 的 Vitest 文件 `endTime - startTime`，按毫秒取整且至少为 1。新增文件按 1 秒估算。相同耗时按路径排序，优先把下一项较慢的文件分给累计时间最短的 runner。
+
+主分片日志里的 `mysql-fixture-phase-timing-v1` 记录共享夹具的连接核验、迁移、授权和清理阶段。按 Vitest 测试名及阶段的本地编号对照开始和结束事件。超时前最后开始的阶段有助于定位延迟。定向复跑时可用 `AGENT_SERVICE_CI_MYSQL_PHASE_TIMING=1` 记录同类日志。
 
 证据必须同 run/attempt/SHA、完整 Node/Vitest/source bytes，按 attempt 保存精确 artifact 名及目录。缺片、重复、额外文件、未知 skip、原生非零或漂移均拒绝；`always()` 上传只留证。只重跑 failed jobs 可能混合 attempt，不能用旧绿片补齐新验收。CI VM artifact 和临时镜像不自行提供生产信任根；workflow 当前 `load:true`，不 push registry。
 

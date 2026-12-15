@@ -16,11 +16,17 @@ interface MainProof {
   assertReceipt(value: unknown, expected: Record<string, unknown>): void;
 }
 interface MainRuntime { parseArguments(args: string[], mode: string, environment?: NodeJS.ProcessEnv): Record<string, string>; nativeEnvironment(environment?: NodeJS.ProcessEnv): NodeJS.ProcessEnv }
+interface MainBalance {
+  validateMainCoverageTimings(value: unknown): unknown;
+  planMainCoverageShards(discovery: readonly string[], durationsMs: Readonly<Record<string, number>>): Array<{ files: string[]; estimatedMs: number }>;
+}
 let proof: MainProof;
 let runtime: MainRuntime;
+let balance: MainBalance;
 beforeAll(async () => {
   proof = await import(new URL("../scripts/lib/main-coverage-proof.mjs", import.meta.url).href) as MainProof;
   runtime = await import(new URL("../scripts/lib/main-coverage-runtime.mjs", import.meta.url).href) as MainRuntime;
+  balance = await import(new URL("../scripts/lib/main-coverage-balance.mjs", import.meta.url).href) as MainBalance;
 });
 
 const ROOT = resolve(tmpdir(), "agent-service-main-shards-unit");
@@ -80,6 +86,24 @@ function checkReceipt(value: unknown) {
 }
 
 describe("native main coverage shard proof (synthetic pure data, not integration evidence)", () => {
+  it("assigns every file once and uses fixed tie breaks and a nonzero weight for new files", () => {
+    const timings = { [A]: 8_000, [B]: 8_000, [C]: 4_000 };
+    const expected = [
+      { files: [B], estimatedMs: 8_000 },
+      { files: [A], estimatedMs: 8_000 },
+      { files: [S, C], estimatedMs: 5_000 },
+    ];
+    expect(balance.planMainCoverageShards(DISCOVERY, timings)).toEqual(expected);
+    expect(balance.planMainCoverageShards([...DISCOVERY].reverse(), timings)).toEqual(expected);
+    expect(() => balance.planMainCoverageShards([A, B, C, A], timings)).toThrow("timing_discovery");
+  });
+  it("requires historical run identity and canonical file durations for the shared timing snapshot", () => {
+    const baseline = { schema: "main-coverage-timings-v1", run: 123, attempt: 1, durationsMs: { [A]: 800 } };
+    expect(balance.validateMainCoverageTimings(baseline)).toBe(baseline);
+    expect(() => balance.validateMainCoverageTimings({ ...baseline, attempt: 0 })).toThrow("timings_identity");
+    expect(() => balance.validateMainCoverageTimings({ ...baseline, durationsMs: { "../outside.test.ts": 20 } })).toThrow();
+    expect(() => balance.validateMainCoverageTimings({ ...baseline, durationsMs: { [A]: 0 } })).toThrow("timings_duration");
+  });
   it("uses the whole default discovery set rather than only required files, and counts overlapping groups as subsets", () => {
     expect(proof.discoveryFiles(DISCOVERY.map((file) => ({ file: join(ROOT, file) })), ROOT)).toEqual(DISCOVERY);
     expect(union()).toEqual({ discoveredFiles: 4, requiredFiles: 2, requiredAssertions: 2, passed: 3, skipped: 1,
@@ -264,6 +288,8 @@ describe("native main coverage shard proof (synthetic pure data, not integration
   });
   it("exports a collection config with actual Vite environment-file loading disabled", async () => {
     const module: unknown = await import(new URL("../vitest.coverage-shard.config.ts", import.meta.url).href);
-    expect((module as { default: { envDir?: unknown } }).default.envDir).toBe(false);
+    const config = (module as { default: { envDir?: unknown; test?: { sequence?: { sequencer?: unknown } } } }).default;
+    expect(config.envDir).toBe(false);
+    expect(config.test?.sequence?.sequencer).toBeTypeOf("function");
   });
 });

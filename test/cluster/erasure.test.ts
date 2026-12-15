@@ -17,10 +17,25 @@ import {
 
 const enabled = !!process.env.AGENT_SERVICE_CLUSTER;
 let cluster: Cluster | undefined;
+let pendingStart: Promise<Cluster> | undefined;
+
+function beginCluster(signal: AbortSignal, options: Parameters<typeof startCluster>[0]): Promise<Cluster> {
+  const startup = startCluster({ ...options, signal });
+  pendingStart = startup;
+  // Vitest can time out before the body resumes. Teardown still joins the original startup.
+  void startup.catch(() => {});
+  return startup;
+}
 
 afterEach(async ({ task }) => {
-  await cluster?.stop({ successful: task.result?.state === "pass" });
-  cluster = undefined;
+  const startup = pendingStart;
+  pendingStart = undefined;
+  try {
+    const prepared = startup ? await startup : undefined;
+    await (cluster ?? prepared)?.stop({ successful: task.result?.state === "pass" });
+  } finally {
+    cluster = undefined;
+  }
 });
 
 interface SessionRef {
@@ -309,9 +324,11 @@ describe.skipIf(!enabled)("cluster: durable user erasure worker", () => {
     expect(process.env.AGENT_SERVICE_CLUSTER).toBeTruthy();
   });
 
-  it("drains a remote active owner, tombstones child-first, reconciles usage and stops before purge", async () => {
-    cluster = await startCluster({
+  it("drains a remote active owner, tombstones child-first, reconciles usage and stops before purge", async ({ signal }) => {
+    cluster = await beginCluster(signal, {
       ...workerClusterOptions,
+      // Cold MySQL preparation reached the 25 s fixture limit in CI.
+      mysqlPreparationTimeoutMs: 35_000,
       script: [
         { text: "child usage", ttftMs: 20 },
         { text: "slow parent turn", ttftMs: 8_000 },
@@ -420,12 +437,13 @@ describe.skipIf(!enabled)("cluster: durable user erasure worker", () => {
     expect(Number(content?.events)).toBeGreaterThan(2);
   }, 120_000);
 
-  it("recovers after the active owner is SIGKILLed with a live drain claim", async () => {
+  it("recovers after the active owner is SIGKILLed with a live drain claim", async ({ signal }) => {
     // Construct a still-owned lease long enough to observe a bounded retry, rather than extending
     // either the test watchdog or the final-state wait. The retry observation itself stays fixed.
     const retryObservationMs = 4_000; // executor 2s + poll 500ms + max backoff 500ms + margin 1s
-    cluster = await startCluster({
+    cluster = await beginCluster(signal, {
       ...workerClusterOptions,
+      mysqlPreparationTimeoutMs: 35_000,
       leaseTtlMs: 12_000,
       script: [{ text: "too late from crashed owner", ttftMs: 8_000 }],
     });

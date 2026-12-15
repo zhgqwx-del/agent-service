@@ -1,4 +1,8 @@
 import { MemorySessionAuthority } from "./memory-session-authority.js";
+import {
+  cleanupReceipt, fenceClearedProtectedEvidence, protectedEvidenceCleanupPlan, protectedEvidenceLifecycleTurn, redactProtectedEvidenceTurn,
+  type ProtectedEvidenceCleanupInput, type ProtectedEvidenceSessionScope, type ProtectedEvidenceSessionRef,
+} from "./protected-evidence-cleanup.js";
 import { captureSessionWriteAdmission, transferSessionWriteAdmission, SessionAuthorityError, type SessionLeaseProof } from "./session-authority.js";
 import type {
   AgentDefinition,
@@ -28,6 +32,7 @@ import {
   addUsage,
   emptyUsageAccumulator,
   isCanonicalId,
+  protectedEvidenceTurnMetadataKey,
   telemetryCaptureLogsSourceRefSha256,
 } from "@agent-service/protocol";
 import { createHash, randomUUID } from "node:crypto";
@@ -26955,6 +26960,38 @@ export class MemorySessionStore implements SessionStore, LifecycleOutboxStore, B
     return paginate(rows, (s) => s.id, opts.cursor, opts.limit, "desc");
   }
 
+  async listProtectedEvidenceSessions(scope: ProtectedEvidenceSessionScope, opts: { cursor?: string; limit: number }) {
+    const sessions: ProtectedEvidenceSessionRef[] = [];
+    for (const session of this.sessions.values()) {
+      if (session.tenantId !== scope.tenantId || session.userId !== scope.userId
+        || session.agentId !== scope.agentId || session.agentVersion !== scope.agentVersion) continue;
+      const turnId = protectedEvidenceLifecycleTurn(session.metadata);
+      if (turnId) sessions.push({ sessionId: session.id, turnId, cleanupThroughSeq: cleanupReceipt(session.metadata)?.throughSeq });
+    }
+    return paginate(sessions, (session) => session.sessionId, opts.cursor, opts.limit, "desc");
+  }
+
+  async clearProtectedEvidence(input: ProtectedEvidenceCleanupInput) {
+    const session = this.sessions.get(input.sessionId);
+    if (!session || session.tenantId !== input.tenantId || session.userId !== input.userId
+      || protectedEvidenceLifecycleTurn(session.metadata) !== input.turnId) return null;
+    const { receipt, metadata } = protectedEvidenceCleanupPlan(session.metadata, input.throughSeq, this.storeNowMs());
+    if (!metadata) return clone(receipt);
+    const turn = this.turns.get(input.turnId);
+    if (!turn || turn.sessionId !== session.id) throw new Error("protected evidence turn is missing");
+    const cleared = redactProtectedEvidenceTurn(turn, receipt);
+    const safeEvents = (this.events.get(session.id) ?? []).filter(event =>
+      event.type !== "item/started" && event.type !== "item/completed"
+      && event.type !== "turn/started" && event.type !== "turn/completed");
+    for (const [id, item] of this.items) if (item.sessionId === session.id && item.turnId === turn.id) this.items.delete(id);
+    this.events.set(session.id, safeEvents);
+    this.turns.set(turn.id, cleared);
+    session.metadata = metadata;
+    session.status = { type: "idle" };
+    delete session.title;
+    return clone(receipt);
+  }
+
   // ---------- tenant telemetry lifecycle ----------
   async getTenantTelemetryLifecycleControl(
   ): Promise<TenantTelemetry.TenantTelemetryLifecycleControlRecord> {
@@ -28703,7 +28740,8 @@ export class MemorySessionStore implements SessionStore, LifecycleOutboxStore, B
     return clone(manifest);
   }
 
-  async commitOrdinarySessionDelete(batch: CommitBatch): Promise<CommitResult> {
+  async commitOrdinarySessionDelete(batch: CommitBatch, confirmNativeDeletion?: () => Promise<void>): Promise<CommitResult> {
+    if (confirmNativeDeletion) throw new Error("Native input preview requires the MySQL session store.");
     assertNoCallerOrdinaryDeleteOrigin(batch.lifecycle);
     if (batch.lifecycle?.type !== "tombstone" || batch.lifecycle.purgeAfterMs != null) {
       throw new Error("ordinary DELETE requires an unscheduled tombstone");
@@ -28748,12 +28786,14 @@ export class MemorySessionStore implements SessionStore, LifecycleOutboxStore, B
     const captureContext = this.persistedProviderCaptureCommitContexts.get(batch);
     const webhookContext = this.tenantWebhookCommitContexts.get(batch);
     assertPureFenceClaim(batch);
+    if (batch.diandiNativeInput || batch.diandiNativeDeletion) throw new Error("Native input preview requires the MySQL session store.");
     assertTombstoneEvent(batch);
     assertCommitResourceOwnership(batch);
     assertBlobBindingsMatch(batch.items, batch.blobBindings);
     const s = this.sessions.get(batch.sessionId);
     if (!s || this.deleted.has(batch.sessionId)) throw new SessionGoneError(batch.sessionId);
     if (!this.isSubjectActive(s.tenantId, s.userId)) throw new SessionGoneError(batch.sessionId);
+    batch = fenceClearedProtectedEvidence(s.metadata, batch);
     const actualToolMilestones = (batch.items ?? []).filter(item => item.type === "toolCall" && item.startedAtMs !== undefined
       && (this.items.get(item.id)?.type !== "toolCall" || (this.items.get(item.id) as ItemOf<"toolCall">).startedAtMs === undefined));
     if (actualToolMilestones.length && this.tenantWebhooks.hasEnabledTenant(s.tenantId)) {
@@ -32624,6 +32664,9 @@ export class MemorySessionStore implements SessionStore, LifecycleOutboxStore, B
     const ownedSessionIds = new Set(ownedSessions.map(([, session]) => session.id));
     for (const [mapKey, session] of ownedSessions) {
       if (mapKey !== session.id) throw new UserDataExportIntegrityError("session identity is corrupt");
+      if (Object.hasOwn(session.metadata, protectedEvidenceTurnMetadataKey)) {
+        throw new UserDataExportIntegrityError("data export cannot capture protected evidence sessions");
+      }
     }
     for (const usage of this.usageLedger) {
       const sourceSession = this.sessions.get(usage.sessionId);

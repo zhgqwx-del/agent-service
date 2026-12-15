@@ -1,12 +1,51 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createConnection as createSocket, isIP } from "node:net";
+import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import mysql from "mysql2/promise";
 
 const witnesses = new WeakMap();
 const STOPPED_ACK = "all-application-writers-stopped-v1";
 const IO_TIMEOUT_MS = 10_000;
+const PURGE_SETTLE_MS = 250;
+const PURGE_POLL_MS = 10;
+const APPLICATION_METADATA_LOCKS = `SELECT COUNT(*) AS n, COUNT(CASE WHEN
+    l.OBJECT_TYPE='TABLE' AND l.LOCK_TYPE='SHARED' AND l.LOCK_DURATION='EXPLICIT' AND l.LOCK_STATUS='GRANTED'
+    AND BINARY t.NAME=BINARY 'thread/innodb/srv_worker_thread' AND t.TYPE='BACKGROUND' AND t.PROCESSLIST_ID IS NULL
+    THEN 1 END) AS purge_count
+  FROM performance_schema.metadata_locks l LEFT JOIN performance_schema.threads t ON t.THREAD_ID=l.OWNER_THREAD_ID
+  WHERE BINARY l.OBJECT_SCHEMA=BINARY ? OR (l.OBJECT_TYPE='SCHEMA' AND BINARY l.OBJECT_NAME=BINARY ?)`;
 const AUTHORITY_MIGRATION = "0066_mysql_live_session_authority.sql";
 const AUTHORITY_TABLES = ["session_authority_control", "session_authority_bindings", "session_authority_runtime_accounts"];
+let timingFixtureCount = 0;
+
+function createFixtureTiming() {
+  if (process.env.AGENT_SERVICE_CI_MYSQL_PHASE_TIMING !== "1") return undefined;
+  return { fixture: ++timingFixtureCount, span: 0 };
+}
+
+function timeFixturePhase(timing, phase, work) {
+  if (!timing) return work();
+  const started = performance.now();
+  const span = ++timing.span;
+  const log = (event, outcome) => {
+    // Keep only fixed phase names, relative elapsed time and local correlation numbers.
+    try {
+      console.info(JSON.stringify({ schema: "mysql-fixture-phase-timing-v1", fixture: timing.fixture,
+        span, phase, event, ...(outcome === undefined ? {} : { outcome, elapsedMs: Math.round(performance.now() - started) }) }));
+    } catch { /* Timing must never affect fixture behavior. */ }
+  };
+  log("start");
+  try {
+    return Promise.resolve(work()).then(
+      result => { log("end", "ok"); return result; },
+      error => { log("end", "failed"); throw error; },
+    );
+  } catch (error) {
+    log("end", "failed");
+    throw error;
+  }
+}
 
 export class MysqlRuntimeFixtureError extends Error {
   code = "mysql_runtime_fixture_invalid";
@@ -75,6 +114,13 @@ function closeZero(rows, diagnostic) {
     diagnostic.countClass = "positive"; diagnostic.count = Number(value);
   }
   zero(value); // Conversion above is diagnostic only: the original exact-zero oracle is unchanged.
+}
+function onlyBackgroundPurgeLocks(rows) {
+  if (!Array.isArray(rows) || rows.length !== 1 || !rows[0]) return false;
+  const { n, purge_count } = rows[0];
+  if (n !== purge_count) return false;
+  return typeof n === "number" ? Number.isSafeInteger(n) && n > 0
+    : typeof n === "string" && /^[1-9][0-9]{0,15}$/.test(n) && Number.isSafeInteger(Number(n));
 }
 async function partialRevokes(query) {
   const value = one(await query("SELECT @@GLOBAL.partial_revokes AS partial_revokes")).partial_revokes;
@@ -167,10 +213,11 @@ export async function witnessAbsentMysqlFixtureDatabase(input) {
     const options = object(input, ["operatorUrl", "applicationDatabase", "operationAbortSignal"]);
     const url = operator(options.operatorUrl), database = databaseName(options.applicationDatabase), signal = options.operationAbortSignal;
     active(signal);
-    const actual = await native(url, signal, async query => {
+    const timing = createFixtureTiming();
+    const actual = await timeFixturePhase(timing, "witness-absence", () => native(url, signal, async query => {
       const value = await identity(query); if ((await schema(query, database)).length !== 0) invalid(); return value;
-    });
-    const witness = Object.freeze({}); witnesses.set(witness, { url, database, signal, ...actual, phase: "absent" }); return witness;
+    }));
+    const witness = Object.freeze({}); witnesses.set(witness, { url, database, signal, ...actual, timing, phase: "absent" }); return witness;
   } catch { invalid(); }
 }
 
@@ -182,14 +229,17 @@ export async function prepareMysqlRuntimeFixture(witness, input) {
     if (!state || state.phase !== "absent" || typeof options.schemaExecutor !== "function"
       || options.authorityExecutor !== undefined && typeof options.authorityExecutor !== "function") invalid();
     active(state.signal); state.phase = "preparing"; // Single use, including failed/partial preparations.
-    await native(state.url, state.signal, async query => { await identity(query, state); await emptyApplication(query, state.database); });
+    const timing = state.timing;
+    await timeFixturePhase(timing, "verify-empty-application", () => native(state.url, state.signal, async query => {
+      await identity(query, state); await emptyApplication(query, state.database);
+    }));
     const execute = async (operation, schemaMetadata) => {
       active(state.signal);
       const result = await options.schemaExecutor(Object.freeze({ operation, url: at(state.url, state.database), operationAbortSignal: state.signal,
         ...(operation === "verify" ? {} : { fleetStoppedAck: STOPPED_ACK }), ...(schemaMetadata ? { schemaMetadata } : {}) }));
       if (result !== undefined) invalid(); active(state.signal);
     };
-    await execute("migrate");
+    await timeFixturePhase(timing, "migrate", () => execute("migrate"));
     const suffix = randomBytes(8).toString("hex");
     state.metadataSchema = `agent_service_test_runtime_meta_${suffix}`;
     const definer = `mrt_d_${suffix}`, runtime = `mrt_r_${suffix}`;
@@ -198,7 +248,7 @@ export async function prepareMysqlRuntimeFixture(witness, input) {
     const config = Object.freeze({ metadataSchema: state.metadataSchema, trustedDefiner: Object.freeze({ user: definer, host: state.host }) });
     const routineName = createHash("sha256").update(state.database, "utf8").digest("hex");
     let authorityInstalled = false;
-    await native(state.url, state.signal, async query => {
+    await timeFixturePhase(timing, "create-accounts-and-grants", () => native(state.url, state.signal, async query => {
       await identity(query, state);
       const tables = rowset(await query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA=BINARY ? AND TABLE_TYPE='BASE TABLE' ORDER BY BINARY TABLE_NAME", [state.database]));
       const names = tables.map(value => value.TABLE_NAME);
@@ -226,16 +276,16 @@ export async function prepareMysqlRuntimeFixture(witness, input) {
         await query(`GRANT ${name === "schema_migrations" || AUTHORITY_TABLES.includes(name) ? "SELECT" : "SELECT,INSERT,UPDATE,DELETE"} ON ${target} TO ${account(runtime, state.host)}`);
       }
       await query(`GRANT SHOW_ROUTINE ON *.* TO ${account(runtime, state.host)}`);
-    });
-    await execute("install-metadata", config);
-    await native(state.url, state.signal, async query => {
+    }));
+    await timeFixturePhase(timing, "install-metadata", () => execute("install-metadata", config));
+    await timeFixturePhase(timing, "verify-metadata-and-grant-execute", () => native(state.url, state.signal, async query => {
       await identity(query, state);
       const installed = rowset(await query("SELECT ROUTINE_NAME,DEFINER,SECURITY_TYPE,ROUTINE_TYPE FROM information_schema.ROUTINES WHERE BINARY ROUTINE_SCHEMA=BINARY ?", [state.metadataSchema]));
       const routine = one(installed);
       if (routine.ROUTINE_NAME !== routineName || routine.DEFINER !== `${definer}@${state.host}` || routine.SECURITY_TYPE !== "DEFINER" || routine.ROUTINE_TYPE !== "PROCEDURE") invalid();
       for (const user of state.accounts) await query(`GRANT EXECUTE ON PROCEDURE ${identifier(state.metadataSchema)}.${identifier(routineName)} TO ${account(user, state.host)}`);
-    });
-    if (!authorityInstalled) await execute("verify");
+    }));
+    if (!authorityInstalled) await timeFixturePhase(timing, "verify-schema", () => execute("verify"));
     if (authorityInstalled) {
       active(state.signal);
       const command = Object.freeze({ bindingId: randomUUID(), activationId: randomUUID(), expectedBindingId: null, expectedSequence: 0,
@@ -246,10 +296,12 @@ export async function prepareMysqlRuntimeFixture(witness, input) {
           runtimeControlEvidenceSha256: null, runtimeEpochSha256: null, restoreRunId: null, replayReceiptSha256: null }), nextEpoch: null });
       // Expected command data is not native evidence. The product verifies actual empty
       // sessions/source, native identity, exclusive accounts and the same fixed command.
-      const result = await options.authorityExecutor(Object.freeze({ operation: "activate", url: at(state.url, state.database),
-        operationAbortSignal: state.signal, fleetStoppedAck: STOPPED_ACK, exclusiveChangeAck: "exclusive-authority-permissions-window-v1",
-        schemaMetadata: config, command }));
-      if (result !== undefined) invalid(); active(state.signal);
+      await timeFixturePhase(timing, "activate-authority", async () => {
+        const result = await options.authorityExecutor(Object.freeze({ operation: "activate", url: at(state.url, state.database),
+          operationAbortSignal: state.signal, fleetStoppedAck: STOPPED_ACK, exclusiveChangeAck: "exclusive-authority-permissions-window-v1",
+          schemaMetadata: config, command }));
+        if (result !== undefined) invalid(); active(state.signal);
+      });
     }
     state.phase = "live";
     const runtimeUrl = at(state.url, state.database, runtime, runtimePassword);
@@ -273,14 +325,16 @@ export async function prepareMysqlRuntimeFixture(witness, input) {
       assertReusable(operatorUrl) {
         try {
           if (state.phase !== "live" || decodeURIComponent(new URL(operatorUrl).pathname.slice(1)) !== state.database) invalid();
-          const url = operator(operatorUrl), task = native(url, state.signal, query => assertResources(url, query)).catch(() => invalid());
+          const url = operator(operatorUrl);
+          const task = timeFixturePhase(timing, "verify-reuse",
+            () => native(url, state.signal, query => assertResources(url, query))).catch(() => invalid());
           pending.add(task); void task.then(() => pending.delete(task), () => pending.delete(task)); return task;
         }
         catch { return Promise.reject(new MysqlRuntimeFixtureError()); }
       },
       close(input) {
         if (closing) return closing;
-        closing = (async () => {
+        closing = timeFixturePhase(timing, "close", async () => {
           let lastAwaitPhase = "input";
           const diagnostic = { lastCountPhase: "none", countClass: "not_observed", count: null, nativeFailureObserved: false,
             nativeOperation: "none", nativeErrorCode: "none" };
@@ -288,30 +342,60 @@ export async function prepareMysqlRuntimeFixture(witness, input) {
             const { successful } = object(input, ["successful"]); if (typeof successful !== "boolean" || state.phase !== "live") invalid();
             state.phase = "closing";
             lastAwaitPhase = "pending-drain";
-            const drained = await Promise.allSettled([...pending]);
+            const drained = await timeFixturePhase(timing, "close-drain", () => Promise.allSettled([...pending]));
             if (!successful) { state.phase = "retained"; retained(state); return; }
             if (drained.some(result => result.status !== "fulfilled")) invalid();
             lastAwaitPhase = "native-open";
-            await native(state.url, state.signal, async query => {
-              lastAwaitPhase = "assert-resources";
-              await assertResources(state.url, query);
-              for (const name of [state.database, state.metadataSchema]) {
-                for (const [sql, values, phases] of [
-                  ["SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE BINARY DB=BINARY ?", [name], ["application-processes", "metadata-processes"]],
-                  ["SELECT COUNT(*) AS n FROM information_schema.INNODB_TRX t JOIN information_schema.PROCESSLIST p ON p.ID=t.trx_mysql_thread_id WHERE BINARY p.DB=BINARY ?", [name], ["application-transactions", "metadata-transactions"]],
-                  ["SELECT COUNT(*) AS n FROM performance_schema.metadata_locks WHERE BINARY OBJECT_SCHEMA=BINARY ? OR (OBJECT_TYPE='SCHEMA' AND BINARY OBJECT_NAME=BINARY ?)", [name, name], ["application-metadata-locks", "metadata-metadata-locks"]],
-                ]) {
-                  lastAwaitPhase = phases[name === state.database ? 0 : 1];
+            await timeFixturePhase(timing, "close-verify-and-drop", () => native(state.url, state.signal, async query => {
+              const verifyReferences = async () => {
+                lastAwaitPhase = "assert-resources";
+                await assertResources(state.url, query);
+                for (const name of [state.database, state.metadataSchema]) {
+                  const application = name === state.database;
+                  for (const [sql, values, phases] of [
+                    ["SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE BINARY DB=BINARY ?", [name], ["application-processes", "metadata-processes"]],
+                    ["SELECT COUNT(*) AS n FROM information_schema.INNODB_TRX t JOIN information_schema.PROCESSLIST p ON p.ID=t.trx_mysql_thread_id WHERE BINARY p.DB=BINARY ?", [name], ["application-transactions", "metadata-transactions"]],
+                    [application ? APPLICATION_METADATA_LOCKS : "SELECT COUNT(*) AS n FROM performance_schema.metadata_locks WHERE BINARY OBJECT_SCHEMA=BINARY ? OR (OBJECT_TYPE='SCHEMA' AND BINARY OBJECT_NAME=BINARY ?)", [name, name], ["application-metadata-locks", "metadata-metadata-locks"]],
+                  ]) {
+                    lastAwaitPhase = phases[application ? 0 : 1];
+                    diagnostic.lastCountPhase = lastAwaitPhase;
+                    diagnostic.countClass = "not_returned"; diagnostic.count = null;
+                    const rows = await query(sql, values);
+                    if (lastAwaitPhase === "application-metadata-locks" && onlyBackgroundPurgeLocks(rows)) return rows;
+                    closeZero(rows, diagnostic);
+                  }
+                }
+                for (const user of state.accounts) {
+                  lastAwaitPhase = "account-processes";
                   diagnostic.lastCountPhase = lastAwaitPhase;
                   diagnostic.countClass = "not_returned"; diagnostic.count = null;
-                  closeZero(await query(sql, values), diagnostic);
+                  closeZero(await query("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE BINARY USER=BINARY ?", [user]), diagnostic);
                 }
-              }
-              for (const user of state.accounts) {
-                lastAwaitPhase = "account-processes";
-                diagnostic.lastCountPhase = lastAwaitPhase;
-                diagnostic.countClass = "not_returned"; diagnostic.count = null;
-                closeZero(await query("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE BINARY USER=BINARY ?", [user]), diagnostic);
+                return undefined;
+              };
+              let purgeLocks = await verifyReferences();
+              if (purgeLocks) {
+                await timeFixturePhase(timing, "close-wait-for-innodb-purge", async () => {
+                  // Purge can briefly hold a table MDL after the last fixture client closes.
+                  // Recheck every reference after waiting. Only an exact zero can authorize the drop.
+                  const deadline = performance.now() + PURGE_SETTLE_MS;
+                  const remaining = () => {
+                    const milliseconds = deadline - performance.now();
+                    if (milliseconds <= 0) {
+                      lastAwaitPhase = "purge-settlement-deadline";
+                      diagnostic.lastCountPhase = "application-metadata-locks";
+                      closeZero(purgeLocks, diagnostic);
+                    }
+                    return milliseconds;
+                  };
+                  while (purgeLocks) {
+                    await delay(Math.min(PURGE_POLL_MS, remaining()), undefined, { signal: state.signal });
+                    remaining();
+                    const checked = await verifyReferences();
+                    remaining();
+                    purgeLocks = checked;
+                  }
+                });
               }
               // Caller must have stopped and awaited every consumer. A zero-ref snapshot is not
               // a promise that an unclosed process cannot reconnect after this check.
@@ -328,14 +412,14 @@ export async function prepareMysqlRuntimeFixture(witness, input) {
                 if (rowset(await query("SELECT User FROM mysql.user WHERE BINARY User=BINARY ? AND BINARY Host=BINARY ?", [user, state.host])).length !== 0) invalid();
               }
               lastAwaitPhase = "native-finalization";
-            }, diagnostic);
+            }, diagnostic));
             state.phase = "closed";
           } catch {
             state.phase = "retained"; retained(state);
             try { console.warn(JSON.stringify({ schema: "mysql-runtime-fixture-close-phase-diagnostic-v2", lastAwaitPhase, ...diagnostic })); } catch {}
             invalid();
           }
-        })();
+        });
         return closing;
       },
     });
