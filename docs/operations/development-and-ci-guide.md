@@ -85,7 +85,7 @@ MCP 工具仍须审批；进度是非持久观察，不推进 durable cursor。2
 
 ## 6. 分层验证路径
 
-每轮先类型检查和受影响定向；SQL、事务、删除、鉴权或隔离改动当轮补真实服务、并发/回滚负例。连续相关修改形成 coherent 包后，再冻结源码完成全量及最终 SHA CI。纯文档只做 diff/链接/示例静态检查，不重跑 types/build/长矩阵。
+每轮先做类型检查和受影响的定向测试。SQL、事务、删除、鉴权或隔离改动当轮补真实服务及并发、回滚负例。日常改动在本机验收包含最新 `main` 的实际候选，再走标准 PR。涉及远端验收时按本指南的 CI 流程安排。纯文档的本机验收以 diff、链接和示例静态检查为准。 [候选绑定与复验](../stdd/git-workflow.md#pr-验收与合入)
 
 | 入口 | 证明范围 |
 | --- | --- |
@@ -120,7 +120,11 @@ VM 包带完整目标平台 production 依赖、migrations、manifest 和 role u
 
 ## 8. GitHub Actions 构建与验证
 
-实际定义以 [ci.yml](../../.github/workflows/ci.yml) 为准：8 个 job 定义，matrix 展开为 13 个执行实例。重型 job 使用独立服务实例；不把其并行方式照搬到共享本地 MySQL。Node 版本来自 `.node-version`，pnpm/frozen-lockfile 与完整 Git 历史均绑定本次输入。
+`CI Quick` 在草稿与常规 PR 创建、重开和更新时，以及推送到 `main` 时自动运行。它扫描密钥，使用项目锁定的 Node、pnpm 和 `pnpm install --frozen-lockfile`，执行 OpenAPI 产物检查、类型检查、CI 分片取证规则测试和 OpenAPI 契约测试。 [快检工作流](../../.github/workflows/ci-quick.yml)
+
+完整 CI 仅由 `workflow_dispatch` 启动。需要 Linux 原生、启动、镜像、部署或只能在远端取得的验收证据时，在默认分支已提供手动入口后，运行 `gh workflow run ci.yml --ref <candidate>`，将 `<candidate>` 替换为已冻结的同仓分支名。完整 CI 是合入前置时，在候选确认后与人工评审或验收并行启动。将结果用于 PR 时，先核对所选分支包含最新目标 `main`，其源码树与 PR 合并预演树一致，再从运行记录核对实际受测 SHA。 [完整工作流](../../.github/workflows/ci.yml) · [合入前复核](../stdd/git-workflow.md#pr-验收与合入)
+
+完整流程保留 8 个 job 定义，matrix 展开为 13 个执行实例。重型 job 使用独立服务实例。本机共享 MySQL 上的重型测试串行运行。Node 版本来自 `.node-version`，pnpm、锁文件和完整 Git 历史均绑定本次输入。
 
 | job | 范围 |
 | --- | --- |
@@ -128,9 +132,9 @@ VM 包带完整目标平台 production 依赖、migrations、manifest 和 role u
 | `test-main-merge` | 同 run/attempt/SHA 三片精确并集与官方 coverage merge；执行全局及 implementation floors。 |
 | `test-history-shard` ×3 | 三个独立历史集合，逐文件非零、零 skip。 |
 | `test-history` | 历史并集证明，保留各 raw；不是一次单进程运行。 |
-| `test-runtime` | API/types、cluster/T3g、S3/真实备份、SDK/bundle、VM、dist S3 及 Linux 生产样例。 |
+| `test-runtime` | API/types、cluster/T3g、S3/真实备份、SDK/bundle、Linux VM 和 dist S3。 |
 | `test-core` | main-merge 与 runtime 必须实际 success。 |
-| `image` ×2 | 同 Dockerfile 的 router/runner 镜像构建、schema 准备、受限普通启动/鉴权和 CLI。 |
+| `image` ×2 | 同 Dockerfile 的 router/runner 镜像构建、schema 准备、受限普通启动/鉴权和 CLI。runner 作业还验证 Linux 生产样例及 Redis ACL/AOF 冷启动。 |
 | `test` | exact required dependencies 全部 success；failure/cancelled/skipped 不放行。 |
 
 main 全局 statements/branches/functions/lines 阈值为 72/61/68/76；MySQL store/Redis lease/Redis purge/Pi engine 的 line floor 为 40/40/60/30。required 具名 group 是同一集合的重叠子集，不重复计数。main 的专用 profile skip 另按冻结清单说明，history 无 skip。最终统计查该 SHA 的原报告与 PROGRESS，不复制旧数。

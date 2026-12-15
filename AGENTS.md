@@ -37,7 +37,7 @@ A 正式本地环境继续使用已接受 `5ce317d`、`http://127.0.0.1:58654`�
 
 - root 统一执行 test/build/DB/Git/network；作者仅编码和静态审查，冻结后不擅改。并行作者分配互不重叠的文件，root 收口。
 - 代码改动先类型检查与受影响定向测试；SQL、事务、删除、鉴权正确性改动立即做真实服务及并发/回滚/隔离负例。不得通过改文档把公开合同冲突合法化。
-- 相关定向通过形成 coherent 包，冻结后一次完整 verify 及相关 verify-s3，历史/S3/cluster/SDK/实际 bundle/VM 门禁不省略。较大阶段集中提交，验最终 SHA 完整 CI；提交与推送按用户授权的范围执行；产品功能包仍按完整门禁验收。
+- 在本机验收包含最新 `main` 的实际候选，再走标准 PR 流程。产品功能包冻结后跑完整 `verify` 及适用的 `verify-s3`，沿用历史迁移、S3、集群、SDK、bundle 与 VM 门禁。需要 Linux 原生、启动、镜像、部署或远端验收证据时，手动运行冻结候选的完整 CI。提交与推送按用户授权执行。 [项目 Git 工作方式](docs/stdd/git-workflow.md#pr-验收与合入)
 - 完整运行失败保留原报告与已过结果，只修缺陷、复验失败和影响范围、补剩余门禁。分段不拼成一次 full 绿；required 登记、代码或测试文件存在不证明通过。coverage group 是重叠子集，不重复计数；分片必须同 run/attempt/SHA 精确并集及官方 coverage merge。
 - 不降低 coverage、跳过用例、泛化错误 oracle 或扩大 global/hook/lease/SQL/生产期限。用户默认批准同类额外 case 预算，仍逐项记原因和范围；既有具名例外与原失败保留在[历史进度](docs/history/2026-10-25/docs/PROGRESS.md)及原始报告，不能扩大为全局授权。
 - 新迁移改变 trigger root 时，先排查 fresh-current-schema 的旧固定数量和错误类型；不改冻结历史前态、不放宽完整集合。旧 writer/事务必须排空，独立迁移与严格指纹核验后只运行新 binary，forward-fix；不热混跑、不删 marker 或隐式 DDL。
