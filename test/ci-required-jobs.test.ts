@@ -21,12 +21,15 @@ const PINNED_NODE_VERSION = "24.21.0";
 const owned = new Set<string>();
 let api: CiJobsApi;
 let workflow: string;
+let quickWorkflow: string;
 let nodeVersion: string;
 beforeAll(async () => {
   const imported: unknown = await import(new URL("../scripts/assert-ci-required-jobs.mjs", import.meta.url).href);
   api = imported as CiJobsApi;
-  [workflow, nodeVersion] = await Promise.all([
-    readFile(join(ROOT, ".github/workflows/ci.yml"), "utf8"), readFile(join(ROOT, ".node-version"), "utf8"),
+  [workflow, quickWorkflow, nodeVersion] = await Promise.all([
+    readFile(join(ROOT, ".github/workflows/ci.yml"), "utf8"),
+    readFile(join(ROOT, ".github/workflows/ci-quick.yml"), "utf8"),
+    readFile(join(ROOT, ".node-version"), "utf8"),
   ]);
 });
 afterEach(async () => {
@@ -361,6 +364,8 @@ function assertWorkflow(source: string, version: string) {
   if (source.includes("\t") || version.trim() !== PINNED_NODE_VERSION || /^\s*continue-on-error:/m.test(source)
     || /^\s*(?:<<:|[A-Za-z_-]+: [*&])/m.test(source)) invalidWorkflow();
   const lines = source.split(/\r?\n/); if (lines.filter(line => line === "jobs:").length !== 1) invalidWorkflow();
+  const triggers = section(lines, "on", 0).filter(meaningful);
+  if (triggers.length !== 1 || triggers[0] !== "  workflow_dispatch:") invalidWorkflow();
   const jobs = blocksAt(section(lines, "jobs", 0), 2);
   if (JSON.stringify(jobs.map(job => job.name).sort()) !== JSON.stringify(JOB_NAMES)) invalidWorkflow();
   const byName = (name: string) => { const job = jobs.find(entry => entry.name === name); if (!job) invalidWorkflow(); return job; };
@@ -626,5 +631,40 @@ describe("repository native shards cannot skip required work", () => {
     const index = workflow.indexOf("\n  " + name + ":\n"); expect(index).toBeGreaterThan(0);
     const changed = workflow.slice(0, index) + workflow.slice(index).replace(/if: (?:\$\{\{\s*)?always\(\)(?:\s*\}\})?/, "if: success()");
     expect(changed).not.toBe(workflow); expect(() => assertWorkflow(changed, nodeVersion)).toThrow();
+  });
+});
+
+describe("local-first CI events", () => {
+  it.each(["push", "pull_request"])("rejects automatic %s in full CI", (event) => {
+    const changed = workflow.replace("  workflow_dispatch:\n", `  workflow_dispatch:\n  ${event}:\n`);
+    expect(changed).not.toBe(workflow);
+    expect(() => assertWorkflow(changed, nodeVersion)).toThrow();
+  });
+
+  it("runs one read-only quick job for draft and ordinary pull requests and pushes to main", () => {
+    const lines = quickWorkflow.split(/\r?\n/);
+    const triggers = section(lines, "on", 0);
+    expect([...fieldsAt(triggers, 2).keys()]).toEqual(["push", "pull_request"]);
+    expect([...fieldsAt(section(triggers, "push", 2), 4)]).toEqual([["branches", "[main]"]]);
+    expect(section(triggers, "pull_request", 2).filter(meaningful)).toEqual([]);
+    expect([...fieldsAt(section(lines, "permissions", 0), 2)]).toEqual([["contents", "read"]]);
+
+    const jobs = blocksAt(section(lines, "jobs", 0), 2);
+    expect(jobs.map((job) => job.name)).toEqual(["quick-checks"]);
+    const job = jobs[0]!;
+    expect([...fieldsAt(job.lines, 4).keys()]).toEqual(["runs-on", "timeout-minutes", "steps"]);
+    const all = steps(job);
+    expect(setting(action(all, "actions/checkout@v4"), "persist-credentials")).toBe("false");
+    expect(setting(action(all, "pnpm/action-setup@v4"), "version")).toBe("12.5.1");
+    setupNode(all, true);
+    expect(all.some((step) => step.fields.has("if"))).toBe(false);
+    expect(all.flatMap((step) => step.run)).toEqual([
+      "node scripts/check-secrets.mjs",
+      "pnpm install --frozen-lockfile",
+      "pnpm run check:api",
+      "pnpm typecheck",
+      "pnpm run test:ci-shards",
+      "node scripts/run-required-suite.mjs test/openapi-contract.test.ts",
+    ]);
   });
 });
