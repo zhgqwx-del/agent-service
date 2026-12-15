@@ -28,6 +28,7 @@
 | [08 Super-agent文章与原型](08-superagent-prototype-analysis.md) | 2026-10-31～11-01；用户本地HTML字节；官方原型 `6337fc8`。 | 文章理念、实验限定、源码链路/测试夹具分析及本项目适配；纠正领域视图与全部数据隔离的区别。只读静态研究，未运行上游；设计承接到[10 任务与上下文](../design/10-task-context-and-orchestration.md)，待办只看PROGRESS。 |
 | [09 DeepSeek chat-demo](09-deepseek-chat-demo-analysis.md) | 2026-11-13；官方仓库 `5d5dd75`，0.1.1。 | 静态客户端、消息树/请求投影、SSE、本地存储/归档与流式展示；区分客户端done与持久完成、续写与恢复。保留router/runner，设计承接到[10 客户端投影](../design/10-task-context-and-orchestration.md#chat-client-projection)，可选待办见PROGRESS。 |
 | [10 Microsoft FreeHand](10-freehand-harness-analysis.md) | 2026-12-07；FreeHand 源码 `67dfee3`，论文 arXiv v1。 | 静态研究极简模型接口、运行循环、可编辑上下文及权限边界；对照 Pi、OpenCode、DeepSeek Harness、Hermes、OpenClaw，分别记录论文评测版本与架构对照版本。 |
+| [11 AgentScope Durable](11-agentscope-durable-analysis.md) | 2026-12-14，用户提供 HTML 和 AgentScope Java `v2.1.0-beta2 / 653e23a`。 | 静态核对 ReAct、Harness、持久执行和 Brain/Hands 边界，对照设计 13 的 Manager 与 Runner，提出恢复、等待和派发的候选细化。 |
 | [dsh MCP / Skills 部分笔记](partials/dsh-mcp-skills-subsystem.md) | `ddefc45` / 2026-09-17。 | 中断任务的部分产出，仅补充 04；不是独立完成的兼容性调查。 |
 
 需要更新某个外部结论时，应另记实际官方仓库 URL、commit 或读取日期及验证范围，先确认同名项目身份。原文出现的仓库名和本地 clone 路径只是历史来源记录，不能当作本轮已确认的官方链接。评审发现的历史追溯另见 [review 索引](../review/README.md)。
