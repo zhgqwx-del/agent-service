@@ -166,6 +166,12 @@ L3 在所有日志、trace attribute、exception event、metric label、receipt 
 这些值不含正文，但会暴露系统拓扑和控制状态。默认只进入 durable control store；若未来进入受管遥测，
 必须按最小权限、固定字段和有限保留期管理，不能进入公开错误响应。
 
+<a id="record-agent-observability"></a>
+
+### 记录型个人 Agent 的观测字段（规划）
+
+触发类型、决策结果、等待或抑制原因采用有界枚举供统计。目标、记录、操作、实际派发和投递标识按 L1 管理，只能通过有授权的状态或审计路径回读原身份。记录类别、身体或家庭内容、偏好值以及渠道预览正文走受控内容路径。运营监控从阶段计量受理、最旧合格工作等待、待核龄、实际发放和交付；进程指标及渠道受理状态对应不同事实。 [记录场景容量](00-architecture.md#persistent-record-load) · [记录域生命周期](04-data-lifecycle.md#record-agent-data-lifecycle)
+
 ## 5. 错误与异常策略
 
 入口层遵循“固定 code、无依赖错误正文”原则：

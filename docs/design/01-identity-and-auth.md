@@ -88,6 +88,18 @@ example.invalid仅为形状占位，须由实际身份系统提供真实受控�
 
 启用 `end_user_token` 前，由实际身份系统提供 JWKS/issuer/audience/subject claim，或 introspection endpoint、响应映射与受保护凭据。秘密只进入受保护配置，不粘贴到文档、日志或公共响应。未配置时仍为 `trusted_caller`，service key只放服务端。
 
+<a id="background-delegation"></a>
+
+## 持久任务的后台委托（规划）
+
+用户确认长期目标时，由业务授权方登记当前委托，绑定租户、实际用户、业务记录空间、被记录主体、场景和计划版本、用途、允许的数据类别及动作、受众和期限。Manager 持久保存可撤销委托的引用。服务间认证用于证明调用者，Runner 与 RecordService 按各自接点独立核对本次实际主体、用途及委托状态。 [设计 13 多租户授权](13-persistent-agent-platform.md#6-多租户配置与身份)
+
+建议后台工作按本次执行取得短期凭据，令牌的 audience 绑定受信接收服务。用于获取凭据的引用不能单独打开数据读取。用户登录 token、普通 `trusted_caller` 身份和现有正向 introspection 缓存均只在各自合同下使用。后台取数、实际派发、发布、通知和后台回读各自核对当前委托及适用的来源用途。用户自行查看已发布报告，按当前业务读取权限和来源用途及修订裁决。已撤权的委托拒绝新消费，权威暂不可用时按方案等待、拒绝或保持待核。在途工作由原派发身份结算，控制查询仍按当前独立权限提供已获准的最小状态。 [端到端撤权边界](13-persistent-agent-platform.md#record-data-access)
+
+纯展示偏好保留在呈现配置中，无需为其更换后台委托。计划换版时，授权维持或收紧，由业务授权方验证后将有效委托绑定到新版本。扩大用途、数据范围、频率、动作、受众或预算，须在新范围生效前取得用户确认。缺少有效委托时新版本保持待授权，已关闭的旧版本及其短期凭据不能继续准入。
+
+实施前确定由谁签发、交换、撤销，以及撤权到达各关口的证据和时效。至少验短期凭据仍未到期但委托已经撤回、跨租户/记录主体/场景重放、权威暂不可用，以及取数和投递之间的授权变更。换版后新委托未生效、旧委托迟到时，核对两版均无新派发。 [当前来源撤权边界](11-source-context-invalidation.md#scope) · [执行与在途结算](13-persistent-agent-platform.md#execution-recovery)
+
 ## 实现与验收边界
 
 实现入口为 [auth](../../apps/agent-runner/src/auth.ts)、[policy](../../apps/agent-runner/src/auth-policy.ts)和[end-user verifier](../../apps/agent-runner/src/end-user-auth.ts)。[auth.test.ts](../../apps/agent-runner/test/auth.test.ts)及[auth-hardening.test.ts](../../apps/agent-runner/test/auth-hardening.test.ts)覆盖身份、算法、隔离、缓存与失败拒绝；实际通过范围以[正式验收](../PROGRESS.md)为准，不固化旧测试数量。

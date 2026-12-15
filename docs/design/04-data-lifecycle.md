@@ -62,6 +62,21 @@ legacy generation0不伪造event/outbox。0014受独立fleet barrier/cutover保�
 
 将来事件冷归档也必须有owner manifest并参与相同erasure，不能形成删除盲区。
 
+<a id="record-agent-data-lifecycle"></a>
+
+### 5.1 记录型个人 Agent 的数据清单（规划）
+
+下列数据域随相应切片登记。每域列明写权与受众、内容和最小收据、保留及暂停条件、可导出范围、停用或擦除后的证据、备份恢复所需的当前状态。生命周期操作使用各域原有或另行评审的权威、权限和 ACK。当前发布范围和完成状态以 [PROGRESS](../PROGRESS.md) 及本页现行门禁为准。 [设计 13 平台边界](13-persistent-agent-platform.md#scope)
+
+| 数据域 | 需要补实的处置及恢复证据 |
+| --- | --- |
+| 原输入、候选、正式条目与业务回执 | RecordService 区分原文、未确认候选、每条正式事实及必要回执。混合原文的片段回读或导出依赖已验的字段或片段级权限及拆分，首个本人单领域窗口可只取独立业务投影。删除一条事实时核对其投影、窗口及关联依赖。回执只返回当前获准字段，旧操作键继续用于必要对账，避免重投形成新记录。 |
+| 偏好、来源投影与派生副本 | 产品设置、Manager 与 Memory 分别列出偏好、索引、缓存、历史与摘要的来源和版本。停止主动使用、排除个性化、擦除派生副本及业务条目删除各自受理，举证本方门禁已经生效和相应消费端已经确认。 |
+| Manager 控制与交付 | 目标、计划、等待、观察及投递记录保留各自版本与受众。停用关掉后续相应用途，保留必要的原派发、投递待核和账务事实。客户端缓存、已送达渠道和外部供应商副本分别记录可处置范围及证据。 |
+| 受控审计、诊断与备份 | 审计和证据只保留必要的身份关联及状态。对已获准的导出与备份列出副本位置和授权控制。用合成敏感样本检查 stderr/stdout、指标、span、死信、审批预览、SSE、导出和旧下载链接的内容边界。 [观测分级](05-observability.md) |
+
+冷恢复验收至少覆盖旧快照仍有已停用的 Goal、已撤权的记录窗口、未送达的投递及待核派发。先保持新调度和投递关闭，使用独立当前证据核对停用修订、数据擦除、委托状态和原派发/投递水位。缺证据时保持对应工作待核或关闭新消费，按原身份保留最小可核事实。验证擦除的来源不会经补采、旧索引、重放或恢复复活，也验证仍获授权的相邻事实可正常读回。外部已送达副本的处置另按证据登记。 [设计 13 停派验收](13-persistent-agent-platform.md#record-observation-rollout) · [现行升级与恢复](#10-升级与恢复)
+
 ## 6. Usage与财务保留
 
 新usage在同一业务commit以opaque usage_id双写operational ledger与billing fact，并更新原投影/usage事件； `(session_id,turn_id,step)`唯一。billing只留tenant/accounting period/provider/model/tokens/可选cost/currency与完整性数据，不留user/session/turn/step、prompt或原始usage JSON。
@@ -123,6 +138,26 @@ S3使用闭合ASBLOB02 envelope、If-None-Match create-only与If-Match CAS/强�
 本地create-artifact读取真实MySQL逻辑bytes并加密，verify-artifact不是严格只读；restore-selected是显式DDL/DML空目标导入例外，先自身reserve，不先generic prepare。已用run/epoch永久不能再import；失败保留reservation与部分target，不自动DROP、清空、重导。五selected continuation见§15。旧schema原生制品跨迁移import→独立upgrade→continuation仍未验收，不因格式兼容升级该结论。
 
 production手工R1仅支持source仍健康可核读：全writer持续停服，先source external reservation，再外部正式producer/importer物理导入，target exact prepare、replay/verify、0066真正successor同command确认及resolution。capture须inactive，不开放production本地artifact/selected guard；无可读源/无灾前预留、HA和自动灾备不在该切片内。具体合同见[初版部署](../operations/initial-production.md)。
+
+<a id="record-agent-recovery-objectives"></a>
+
+### 10.1 记录型平台的分级恢复目标（规划）
+
+以下是 [1000 万日活记录用户](00-architecture.md#ten-million-recording-dau)的评审起点。RPO 衡量最多可丢失的时间范围。RTO 从故障导致受测能力中断起算，直到该能力经实际入口达到约定的正确状态和容量稳定要求。每个数据域分别验证同地区单可用区故障和原地区不可达两种条件。现行手工 R1 的健康源及停写、验真条件仍按原合同验收。 [恢复目标方法](https://docs.aws.amazon.com/wellarchitected/latest/framework/rel13-bp01.html)
+
+| 恢复对象 | 同地区单可用区故障 | 原地区不可达的建议目标 |
+| --- | --- | --- |
+| 已确认的记录、更正、保存回执及对应 Outbox | RPO 0，正确保存与原键回读 RTO ≤ 5 分钟 | 推荐对已确认事实保持 RPO 0。获准的核心读回与原键状态查询 RTO ≤ 60 分钟。正式保存另计 RTO，目标待跨区保护方案实测。 |
+| 已确认的计划、暂停、撤权、删除和控制回执 | RPO 0，查回和停止控制 RTO ≤ 15 分钟 | 推荐 RPO 0，核心控制 RTO ≤ 60 分钟，以当前权威能接受并持久执行控制为准。当前撤权、停用或删除水位不可证时，受影响对象关闭正文回读及后台准入。 |
+| 已准入或可能派发的动作、用量、已发布与投递的最小事实 | RPO 0，原键查回及待核队列 RTO ≤ 15 分钟 | 推荐 RPO 0，原键查回和对账能力 RTO ≤ 120 分钟。外部终态依各自证据，可继续待核。 |
+| 已发布报告正文及制品 | 保留原产物版本与权威存储，正文的 RPO/RTO 独立评审 | 正文的 RPO/RTO 随保护方案单独验证。正文或当前来源、受众授权不可证时关闭正文回读。 |
+| 可重建的索引、未发布候选及窗口投影 | 权威状态作恢复来源，目标 ≤ 2 小时达到有效水位 | 可重建投影目标 ≤ 24 小时，恢复期按权限提供权威只读或等待。 |
+
+零丢失的目标要求在发送确认或允许可能产生外部效果的派发前，已经在受保故障域之外持久保存所需事实。异步复制只有可量化的待复制窗口。按规划保存峰值，一分钟延迟就可能涉及约 16.7 万次保存操作。全区 RPO 0 需要另行评审并实测独立持久副本、确认延迟、失去一地后重新获得数据耐久性和控制权的条件。恢复同等耐久性和唯一写权后才能确认新的正式保存。若运行降级入口，单独记录待确认受理与正式保存时间。全局停派也单独记录，核心控制恢复要由原键收据和实际生效证明。
+
+发布和投递收据按原键保留，包含窗口与产物修订、发布事实及可核对的投递状态。正文缺失时可按当前权限返回最小发布状态。原正文无法恢复而需重新生成时，走新的获准产物修订，恢复时以原投递状态核对已送达通知。 [设计 13 发布与通知](13-persistent-agent-platform.md#record-release-authorization)
+
+演练用独立确认清单核对已确认记录与控制、当前安全水位及原发布、派发和投递证据。从引起中断的故障注入计时，另记检测、确认、首次成功、各能力稳定恢复及积压追平时刻。真实事故起点无法精确定位时，记录可证的中断时间区间及计算口径。覆盖失联旧主回流、权限证据滞后、外部已接收而本方丢回复、旧库复原和跨故障域回切。恢复后核对确认记录丢失、重复效果和过期权限披露，待核项仍按原身份对账。 [生命周期登记](#record-agent-data-lifecycle) · [设计 13 验收](13-persistent-agent-platform.md#acceptance)
 
 ## 11. 已确认与待确认策略
 
