@@ -88,6 +88,12 @@ example.invalid仅为形状占位，须由实际身份系统提供真实受控�
 
 启用 `end_user_token` 前，由实际身份系统提供 JWKS/issuer/audience/subject claim，或 introspection endpoint、响应映射与受保护凭据。秘密只进入受保护配置，不粘贴到文档、日志或公共响应。未配置时仍为 `trusted_caller`，service key只放服务端。
 
+## 13-A 控制入口与受管会话（冻结候选，未实现）
+
+本机隔离试验使用合成身份，Router、Manager、Runner 各一实例。[Manager 控制入口](../../changes/021-persistent-agent-handoff/design.md#p0-7)独立验证调用方、租户、实际用户和操作权限。Runner 全停时，查询、暂停与取消仍逐项核权。鉴权依赖不可用时拒绝请求，不能凭 Router 转发字段放行。私有执行请求另验服务身份、原操作与执行范围，Runner 仍须核验受管会话归属与写权。
+
+[受管会话](../../changes/021-persistent-agent-handoff/design.md#p0-3)由服务端预登记并专用。即使同一用户知道会话标识，也不能通过普通 Session 接口读写、订阅 SSE 或导出候选正文。普通会话的引用写入和用量聚合也须隔离。最小状态或停止权限只给任务标识、控制状态、控制修订与执行关闭标记。读取已验证的结果需独立权限，取回后再核，撤权即丢弃旧视图与正文。13-B 接入真实业务前，另验下述后台委托和[发布、回读权限](13-persistent-agent-platform.md#record-release-authorization)。
+
 <a id="background-delegation"></a>
 
 ## 持久任务的后台委托（规划）

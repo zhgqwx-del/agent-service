@@ -63,6 +63,8 @@
 
 现有 API 的业务接入、上下文与客户端约束见[设计10](10-task-context-and-orchestration.md)。[设计13](13-persistent-agent-platform.md#architecture) 描述规划中的三角色目标，新增 `agent-manager` 持有平台目标、任务与调度，异步派发继续经过 Host 的身份、authority、预算、取消和提交边界。当前 active steer 接收活动 Turn 的补充，resume 读取状态，SSE 重连恢复观察；长期等待与后续 Run 按平台提案设计。研究来源见[Super-agent分析](../research/08-superagent-prototype-analysis.md)。
 
+[13-A 交接时序](../../changes/021-persistent-agent-handoff/design.md)已列入本机试验规格冻结候选。Manager 裁决首次受理、停止和单次派发许可，Runner 独立登记执行并保持当前写权。两侧可共用 MySQL 实例，分 schema、账号与连接池。候选控制入口在 Runner 全停时保留限额内查询与停止能力，受管 Session 隔离普通读写和镜像。下面的现行双角色图及启动合同保持不变。
+
 来源绑定首包的候选范围与详细合同见[11 来源绑定与上下文失效（规划）](11-source-context-invalidation.md#scope)。它沿用上述服务职责；推荐仅面向新opt-in会话，普通会话保持当前合同，不据设计提案升级现有环境。
 
 
@@ -956,7 +958,7 @@ SSE连接 ≈ 流到达率 × 平均连接寿命
 
 现行设计采用 TypeScript/Node 与 Pi adapter、双角色、内部 session/turn 资源、可信后端 service key 与租户级 user 模式。当前轻池不加载任意 tenant 代码，普通 DELETE 保留 30 天但内容 purge 关闭，BYOK 远端撤销归客户。持久化平台的目标拓扑和首版设计决策见[设计13](13-persistent-agent-platform.md#open-decisions)。
 
-待实际业务和环境确认的事项包括 App 主题映射与 CAS、ASR/OCR/业务检索责任、上下文副本更正与删除、持久化平台首包的执行协议和实际业务接入，以及 AI 采用率、负载、SLO、预算、RPO/RTO、云 IAM/KMS/TLS 和故障域。容量和生产承诺以目标环境验收为准。
+待实际业务和环境确认的事项包括 App 主题映射与 CAS、ASR/OCR/业务检索责任、上下文副本更正与删除、持久化平台[首包执行协议的确认](../../changes/021-persistent-agent-handoff/change.md)和实际业务接入，以及 AI 采用率、负载、SLO、预算、RPO/RTO、云 IAM/KMS/TLS 和故障域。容量和生产承诺以目标环境验收为准。
 
 ## 14. 历史设计与取代关系
 

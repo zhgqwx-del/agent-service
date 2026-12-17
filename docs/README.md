@@ -69,6 +69,7 @@
 | 评审来源上下文专项（规划） | [00 概览](design/00-architecture.md) → [10 取舍](design/10-task-context-and-orchestration.md) → [11 详细合同（规划）](design/11-source-context-invalidation.md) → [PROGRESS 当前TODO](PROGRESS.md#runtime-source-context-plan)；[研究08](research/08-superagent-prototype-analysis.md)选读 |
 | 评审轻池资源准入（规划未实现） | [00 §9 总入口](design/00-architecture.md#light-pool-resource-admission) → [12 详细合同](design/12-light-pool-resource-admission.md) → [PROGRESS TODO](PROGRESS.md#light-pool-resource-admission-plan)；核对runner本地资源准入、tenant份额隔离与工具预算，不据此推定生产容量或强公平保证 |
 | 评审 `agent-manager` 与持久化智能体平台（规划） | [13 平台方案](design/13-persistent-agent-platform.md) → [新旧架构与模块分工](design/13-persistent-agent-platform.md#architecture) → [首版设计决策](design/13-persistent-agent-platform.md#open-decisions) → [交付切片与验收](design/13-persistent-agent-platform.md#acceptance) |
+| 核对 13-A 规格冻结候选（待确认，未开发） | [八项问题与决策](../changes/021-persistent-agent-handoff/change.md) → [交接时序与故障处理](../changes/021-persistent-agent-handoff/design.md) → [实施规格](../changes/021-persistent-agent-handoff/spec.md) → [验收计划](../changes/021-persistent-agent-handoff/test-plan.md) |
 | 初始化与部署 | [运维索引](operations/README.md) → schema bootstrap → 本地运行或单 Linux 部署 → 监控/恢复 |
 | 贡献代码 | [AGENTS](../AGENTS.md) → [开发与 CI](operations/development-and-ci-guide.md) → 相关专题与源码 |
 | 起草和验收变更 | [STDD/SDD 协作入口](stdd/project.md) → [现行规格索引](../specs/README.md) → 对应变更 |

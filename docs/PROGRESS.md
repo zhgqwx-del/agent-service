@@ -1,6 +1,6 @@
 # 当前状态与验收
 
-更新于 2026-12-15。**通用部署包已完成，实际生产验收待资源。** 本页维护当前版本、正式验收和剩余事项；完整开发过程及原失败见[历史索引](history/README.md)。代码描述行为，验收只证明具名版本和范围，纯文档变更及其提交不构成新 binary 验收。各日期段落的“未提交/下一步”等按当时状态读取，后继收尾另记，不据旧段落推断当前 Git 或环境状态。
+更新于 2026-12-16。**通用部署包已完成，实际生产验收待资源。** 本页维护当前版本、正式验收和剩余事项；完整开发过程及原失败见[历史索引](history/README.md)。代码描述行为，验收只证明具名版本和范围，纯文档变更及其提交不构成新 binary 验收。各日期段落的“未提交/下一步”等按当时状态读取，后继收尾另记，不据旧段落推断当前 Git 或环境状态。
 
 ## A/B/C 与新主机 N 分源
 
@@ -61,7 +61,7 @@ Super-agent文章与原型的新增研究及后继深查见[10-31～11-01记录]
 
 <a id="persistent-agent-follow-up"></a>
 
-[设计 13 多租户持久化智能体平台](design/13-persistent-agent-platform.md)已确认首版设计方向，规划未实现。新增控制角色定名 `agent-manager`，拟与现有独立的 router、runner 并列。首版采纳分层收据、业务侧授权与发布收据、控制资源保留及有限自治；详细协议、容量参数、第三角色制品和发布待评审。当前双角色交付及具名验收以本页记录为准。新主机未持有原本机证据，原正式验收仍未独立复核。
+[设计 13 多租户持久化智能体平台](design/13-persistent-agent-platform.md)已确认首版设计方向，13-A 已完成文档复核，规格冻结候选待确认，规划未实现。新增控制角色定名 `agent-manager`，拟与现有独立的 router、runner 并列。首版采纳分层收据、业务侧授权与发布收据、控制资源保留及有限自治；详细协议、容量参数、第三角色制品和发布待评审。当前双角色交付及具名验收以本页记录为准。新主机未持有原本机证据，原正式验收仍未独立复核。
 
 点滴协作仓的首版证据按具名候选登记。
 
@@ -72,13 +72,21 @@ Super-agent文章与原型的新增研究及后继深查见[10-31～11-01记录]
 | DIANDI-023 联合复验及合入 | 2026-12-14 本机受测为 Agent `cb4d225` 和 Memory `68760ec`，实际合入 `d4a5671` 和 `24fd259`，合入源码树与相应受测树一致。Memory 的 AC08 必检通过，合并提交未触发新的 CI。022 人工签收仍绑定原归档。 [Agent PR](https://github.com/zhgqwx-del/agent-service/pull/4) · [Memory PR](https://github.com/zhgqwx-del/mem-you-service/pull/5) · [Memory AC08](https://github.com/zhgqwx-del/mem-you-service/actions/runs/48708085136/attempts/1) |
 | 本轮设计复核 | Agent 工作树基于更晚的 `5c8513e`，已含后续 CI 与文档改动。完整 P0、目标故障域和设计 13 功能仍按各自候选和范围验收，原 A/B/C/N 的身份沿本页记录。 |
 
-[阶段启动与启用条件](design/13-persistent-agent-platform.md#slice-entry-gates)已登记。13-A 可在确认 Agent 候选及试验范围后独立启动规格，用合成身份和 FakeVendor 验证控制回执与实际派发交接。13-B 接入真实业务授权，验证本人单领域的[窗口证据与补跑](design/13-persistent-agent-platform.md#record-window-evidence)、记录回执与受控观察。13-C 补跨租户[混合容量](design/00-architecture.md#persistent-record-load)、新域恢复和正式发行证据。各切片仍为规划，待进入对应开发阶段再逐一冻结规格。设计 11 的单来源隔离与设计 12 的本地准入继续按各自范围验收。
+[阶段启动与启用条件](design/13-persistent-agent-platform.md#slice-entry-gates)已登记。13-A 的详细设计、实施规格与验收计划见[021 变更](#handoff-review-021)。13-B 接入真实业务授权，以本人体重周报验证单领域的[窗口证据与补跑](design/13-persistent-agent-platform.md#record-window-evidence)、记录回执与受控观察。13-C 补跨租户[混合容量](design/00-architecture.md#persistent-record-load)、新域恢复和正式发行证据。各切片仍为规划，实施前按候选和适用范围分别确认规格。设计 11 的单来源隔离与设计 12 的本地准入继续按各自范围验收。
 
 本轮将[派发与暂停裁决建议](design/13-persistent-agent-platform.md#dispatch-pause-arbitration)、[千万日活记录用户的容量规划情景](design/00-architecture.md#ten-million-recording-dau)及[分级恢复目标](design/04-data-lifecycle.md#record-agent-recovery-objectives)留作实施评审输入。点滴本人周报是 13-B 的纵向验收用例。人均记录量、反馈比例、峰值分布和区域级保护成本均待验证，当前生产及恢复验收身份沿原记录。
 
 当前只有本机资源。13-C 可先按[单机验证范围](design/00-architecture.md#record-load-local-validation)准备两个合成租户的正确性、受压行为和本机容量证据。目标环境的持续容量、跨故障域切换和 RPO/RTO 待资源后独立验收。此处记录的是验收安排，尚无新一轮压测结果。
 
 后续细化优先验证[暂停后的发布与通知](design/13-persistent-agent-platform.md#record-release-authorization)、[记录反馈的质量](design/13-persistent-agent-platform.md#record-feedback-quality)以及[流量校准与准时交付分母](design/00-architecture.md#record-load-calibration)。先用合成样例与本机故障切点核对，真实模型质量和实际流量按对应预算及受测范围另行记录。
+
+<a id="handoff-review-021"></a>
+
+### 2026-12-16 设计 13-A 规格冻结候选
+
+从本地干净的 `main / 08176e1` 起草 [021 持久受理与执行交接](../changes/021-persistent-agent-handoff/change.md)。八项评审问题已对应[详细设计](../changes/021-persistent-agent-handoff/design.md)、[8 条需求与 24 个验收场景](../changes/021-persistent-agent-handoff/spec.md)、[实施任务](../changes/021-persistent-agent-handoff/tasks.md)和[验收计划](../changes/021-persistent-agent-handoff/test-plan.md)。[冻结前复核](../changes/021-persistent-agent-handoff/change.md#freeze-review)补齐并发查重、封闭与排空、许可后复核、受管用量隔离、撤权、核对换代和旧快照拒绝，按三层限额拆开验收。主设计同步受管会话隔离、等待乱序、发布收据迟到和后续阶段边界。
+
+建议冻结 13-A 受控开发规格。下一步由项目负责人确认首包取舍、开发基线与本机隔离范围，获准开发后从 T-01 准备可复现实验。问答和一次性任务拟按 Task 限一次实收，草稿只保存，合成身份与 FakeVendor 验证。仅完成文档准备，未开发、未启用第三角色、未运行产品测试或新增真实模型请求。[验收记录](../changes/021-persistent-agent-handoff/verification.md)全部未执行。A/B/C/N、点滴签收和正式双角色制品保持原范围。
 
 ## 2026-10-25 文档规范化
 

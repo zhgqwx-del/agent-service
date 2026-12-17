@@ -44,6 +44,8 @@ Gateway 的 full-fleet 证明采用独立 request-local 调用，不与其它功
 
 ## 未派发与已派发的区分
 
+**13-A 的叠加检查（提案）。** [受管调用](../../changes/021-persistent-agent-handoff/design.md#p0-4)仅走固定 FakeVendor，禁用摘要和 fallback。Manager 消耗一次性许可后，Runner 持久标记可能外发，再向 Manager 只读核对现行权限和控制状态。实际传输前仍核当前写权、配置成员、凭据、目标与预算。复核不能恢复旧许可。已获许可但无法确认外发时停止重派。由[原派发结算](../../changes/021-persistent-agent-handoff/design.md#p0-5)区分结果、用量和估价，普通请求沿本节现行规则。
+
 每个真实 Pi stream/compaction 请求拥有独立的进程内请求生命周期，不能在复用的 model handle 上放共享状态。只有服务端确认尚未调用真实 vendor delegate 的治理拒绝，才能归类为 `quota_exceeded`、`draining` 或 `subject_deleting`：不产生 provider usage/0053 upstream-failure capture。
 
 quota 拒绝发生在子树 provider 预算准入之前；真正派发仍必须先获得原有 root-lease 预算，不扩张审批或工具权限。已派发后的断网、失权、流中断和释放不确定不能被当成“免费未派发”，仍须保留实际/unknown usage 及失败事实。不能从错误文本或零 token 推断这些状态。

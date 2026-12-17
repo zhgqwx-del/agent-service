@@ -32,6 +32,7 @@
 | 来源绑定与失效首包（规划） | [11 来源上下文失效](11-source-context-invalidation.md) | 已确认保守整代隔离与保留SSE；新opt-in、单owner、文本来源、固定无工具agent是推荐最小范围，来源控制、状态/协议、读取恢复、结算和验收均未实现 |
 | 轻池资源准入（规划未实现） | [00 §9 总入口](00-architecture.md#light-pool-resource-admission) → [12 详细合同](12-light-pool-resource-admission.md) | runner本地资源准入、tenant份额隔离与工具预算的最小方案；有界拒绝不等于强公平或生产容量保证，待办见[PROGRESS](../PROGRESS.md#light-pool-resource-admission-plan) |
 | 多租户持久化智能体平台（首版设计方向已确认，规划未实现） | [13 持久化智能体平台主设计](13-persistent-agent-platform.md) | 拟加独立 `agent-manager`，负责目标、任务与调度。按[阶段启动条件](13-persistent-agent-platform.md#slice-entry-gates)推进，记录型场景另读[客户端状态](10-task-context-and-orchestration.md#record-client-projection)、[后台委托](01-identity-and-auth.md#background-delegation)、[窗口证据](13-persistent-agent-platform.md#record-window-evidence)及[数据生命周期](04-data-lifecycle.md#record-agent-data-lifecycle)。详细协议与发布待评审 |
+| 13-A 持久受理与执行交接（冻结候选，未开发） | [021 变更](../../changes/021-persistent-agent-handoff/change.md) · [详细设计](../../changes/021-persistent-agent-handoff/design.md) | [规格](../../changes/021-persistent-agent-handoff/spec.md)与[故障验收计划](../../changes/021-persistent-agent-handoff/test-plan.md)限本机合成身份和 FakeVendor。包含三角色交接、受管会话、预算、权限与恢复 |
 
 当前操作入口见[运维索引](../operations/README.md)、[HTTP体验](../operations/http-experience.md)、[schema bootstrap](../operations/schema-bootstrap.md)和[初版部署](../operations/initial-production.md)。架构/生命周期/观测中的旧流水全文见[历史索引](../history/2026-10-25/README.md)；review/research同样是时间点资料，不能作为当前待办或验收结论。
 
