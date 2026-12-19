@@ -88,11 +88,13 @@ example.invalid仅为形状占位，须由实际身份系统提供真实受控�
 
 启用 `end_user_token` 前，由实际身份系统提供 JWKS/issuer/audience/subject claim，或 introspection endpoint、响应映射与受保护凭据。秘密只进入受保护配置，不粘贴到文档、日志或公共响应。未配置时仍为 `trusted_caller`，service key只放服务端。
 
-## 13-A 控制入口与受管会话（冻结候选，未实现）
+## 13-A 控制入口与受管会话（规格已冻结，未实现）
 
 本机隔离试验使用合成身份，Router、Manager、Runner 各一实例。[Manager 控制入口](../../changes/021-persistent-agent-handoff/design.md#p0-7)独立验证调用方、租户、实际用户和操作权限。Runner 全停时，查询、暂停与取消仍逐项核权。鉴权依赖不可用时拒绝请求，不能凭 Router 转发字段放行。私有执行请求另验服务身份、原操作与执行范围，Runner 仍须核验受管会话归属与写权。
 
 [受管会话](../../changes/021-persistent-agent-handoff/design.md#p0-3)由服务端预登记并专用。即使同一用户知道会话标识，也不能通过普通 Session 接口读写、订阅 SSE 或导出候选正文。普通会话的引用写入和用量聚合也须隔离。最小状态或停止权限只给任务标识、控制状态、控制修订与执行关闭标记。读取已验证的结果需独立权限，取回后再核，撤权即丢弃旧视图与正文。13-B 接入真实业务前，另验下述后台委托和[发布、回读权限](13-persistent-agent-platform.md#record-release-authorization)。
+
+13-A 的最小任务视图和[操作回执](../../changes/021-persistent-agent-handoff/design.md#p0-7)分别鉴权。持当前停止权的主体可以查询本人的原停止决定，无须执行授权继续有效。单独保留的回执读取权不能用于重交命令。Router 在分流前保留平台凭据隔离，两端按实际方向和接收方核服务身份。
 
 <a id="background-delegation"></a>
 
@@ -103,6 +105,8 @@ example.invalid仅为形状占位，须由实际身份系统提供真实受控�
 建议后台工作按本次执行取得短期凭据，令牌的 audience 绑定受信接收服务。用于获取凭据的引用不能单独打开数据读取。用户登录 token、普通 `trusted_caller` 身份和现有正向 introspection 缓存均只在各自合同下使用。后台取数、实际派发、发布、通知和后台回读各自核对当前委托及适用的来源用途。用户自行查看已发布报告，按当前业务读取权限和来源用途及修订裁决。已撤权的委托拒绝新消费，权威暂不可用时按方案等待、拒绝或保持待核。在途工作由原派发身份结算，控制查询仍按当前独立权限提供已获准的最小状态。 [端到端撤权边界](13-persistent-agent-platform.md#record-data-access)
 
 纯展示偏好保留在呈现配置中，无需为其更换后台委托。计划换版时，授权维持或收紧，由业务授权方验证后将有效委托绑定到新版本。扩大用途、数据范围、频率、动作、受众或预算，须在新范围生效前取得用户确认。缺少有效委托时新版本保持待授权，已关闭的旧版本及其短期凭据不能继续准入。
+
+[发现与观察](13-persistent-agent-platform.md#discovery-delegation)按来源、用途和接收方分别授权。Manager 后台取证、Runner 入模、写入记忆、外部搜索和通知不能相互代授。Manager 与 Runner 各自登记消费身份。撤权后仅保留完成[失效核对和清理](13-persistent-agent-platform.md#memory-invalidation)所需的受限权限。登记委托的回包迟到时还须[重新核实原确认](13-persistent-agent-platform.md#watch-and-suggestion)，不能自动启用计划。
 
 实施前确定由谁签发、交换、撤销，以及撤权到达各关口的证据和时效。至少验短期凭据仍未到期但委托已经撤回、跨租户/记录主体/场景重放、权威暂不可用，以及取数和投递之间的授权变更。换版后新委托未生效、旧委托迟到时，核对两版均无新派发。 [当前来源撤权边界](11-source-context-invalidation.md#scope) · [执行与在途结算](13-persistent-agent-platform.md#execution-recovery)
 

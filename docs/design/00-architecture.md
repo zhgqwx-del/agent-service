@@ -63,7 +63,7 @@
 
 现有 API 的业务接入、上下文与客户端约束见[设计10](10-task-context-and-orchestration.md)。[设计13](13-persistent-agent-platform.md#architecture) 描述规划中的三角色目标，新增 `agent-manager` 持有平台目标、任务与调度，异步派发继续经过 Host 的身份、authority、预算、取消和提交边界。当前 active steer 接收活动 Turn 的补充，resume 读取状态，SSE 重连恢复观察；长期等待与后续 Run 按平台提案设计。研究来源见[Super-agent分析](../research/08-superagent-prototype-analysis.md)。
 
-[13-A 交接时序](../../changes/021-persistent-agent-handoff/design.md)已列入本机试验规格冻结候选。Manager 裁决首次受理、停止和单次派发许可，Runner 独立登记执行并保持当前写权。两侧可共用 MySQL 实例，分 schema、账号与连接池。候选控制入口在 Runner 全停时保留限额内查询与停止能力，受管 Session 隔离普通读写和镜像。下面的现行双角色图及启动合同保持不变。
+[13-A 交接时序](../../changes/021-persistent-agent-handoff/design.md)已纳入[冻结的本机试验规格](../../changes/021-persistent-agent-handoff/change.md#freeze-review)，尚未实施。Manager 裁决首次受理、停止和单次派发许可，Runner 独立登记执行并保持当前写权。两侧可共用 MySQL 实例，分 schema、账号与连接池。规划中的控制入口在 Runner 全停时保留限额内查询与停止能力，受管 Session 隔离普通读写和镜像。下面的现行双角色图及启动合同保持不变。
 
 来源绑定首包的候选范围与详细合同见[11 来源绑定与上下文失效（规划）](11-source-context-invalidation.md#scope)。它沿用上述服务职责；推荐仅面向新opt-in会话，普通会话保持当前合同，不据设计提案升级现有环境。
 
@@ -850,6 +850,8 @@ SSE连接 ≈ 流到达率 × 平均连接寿命
 
 长期计划引入三组额外负载。仅保存量与反馈 Turn 分别计量。后台按同一时刻到期的计划、合并后的事件、通过数据与授权条件的窗口和实际派发分别计量。持久状态按仍有效的目标、Wait、待投递与待核收据及保留期限估算。Manager 的扫描、入队与投递容量和 Runner 的模型、工具与结算容量分别验证。 [设计 13 调度与停派](13-persistent-agent-platform.md#record-observation-rollout)
 
+[两类循环](13-persistent-agent-platform.md#proactive-loops)共用调查和交付预算。容量样本还要覆盖单事件匹配多个订阅、开启时补查与实时重叠、复评集中到期、分页缺口和 Memory 失效积压。分别测原始信号数、匹配次数、去重后的评估数、实际查源与模型调用次数。验证调查饱和时，已订履约、停止与失效清理仍能取得各自预留。
+
 用同时到期、停机补跑、邻租户普通 Session、慢观察连接和原派发待核组成混合负载，经对外入口测记录保存、原键查回、暂停与撤权。沿 Router、业务适配器和共享数据库核对实际可用的控制容量。测最长合格队列等待、实际派发量、取消结清及单位有效交付用量，区分空闲无到期与扫描停滞。后继 Run、换副本和重启沿用当前目标的累计预算和待核费用。目标环境指标从实测确定。现有 Runner 基准的证据限于具名受测范围，设计 12 上线前另验 Runner 本地准入。 [Runner 基准](../operations/runner-load-benchmark.md) · [设计 12 验收](12-light-pool-resource-admission.md#acceptance)
 
 <a id="ten-million-recording-dau"></a>
@@ -890,7 +892,7 @@ SSE连接 ≈ 流到达率 × 平均连接寿命
 
 本机可先用可重复的合成日曲线验证计数和积压，保留保存峰、定时峰与重连峰重合的样例。后续有获准的试点聚合数据时，按同一时间轴统计每日去重记录用户、新保存操作与事实条数、同键重投与只读查询、反馈请求与实际模型派发，以及例程到期、可执行和交付。用相同的短时间窗口比较峰值和重合程度，依证据校准目前的反馈比例、读写比例、重投和周报分布假设。用户去重范围和聚合口径由业务方定义，遥测标签沿用有界分类。 [记录域观测](05-observability.md#record-agent-observability)
 
-准时交付的分母从业务上具备资格的到期窗口计算。在约定负载范围内，业务条件已经满足的窗口因平台积压、限流或掉队而迟交或漏交，仍计入分母。资料确实不足、已撤权或未启用等业务原因另行计数。无法判定资格时单列待核，并报告计量不完整，回用补齐后的权威事实重新核对。合成测试可将配额调低制造积压，验证未入队且具备资格的窗口仍计入分母。 [主动观察](13-persistent-agent-platform.md#record-proactive-feedback)
+准时交付的分母从业务上具备资格的到期窗口计算。在约定负载范围内，业务条件已经满足的窗口因平台积压、限流或掉队而迟交或漏交，仍计入分母。资料确实不足、已撤权或未启用等业务原因另行计数。无法判定资格时单列待核，并报告计量不完整，回用补齐后的权威事实重新核对。报告和另订提醒分别按承诺的发布、渠道受理或送达条件判定。到期且具备资格的工作，即使交付结果待核也计入分母，拿到原时点证据后再核是否准时。合成测试可将配额调低制造积压，验证未入队且具备资格的窗口仍计入分母。 [主动观察](13-persistent-agent-platform.md#record-proactive-feedback)
 
 ## 10. 代码组织
 
@@ -958,7 +960,7 @@ SSE连接 ≈ 流到达率 × 平均连接寿命
 
 现行设计采用 TypeScript/Node 与 Pi adapter、双角色、内部 session/turn 资源、可信后端 service key 与租户级 user 模式。当前轻池不加载任意 tenant 代码，普通 DELETE 保留 30 天但内容 purge 关闭，BYOK 远端撤销归客户。持久化平台的目标拓扑和首版设计决策见[设计13](13-persistent-agent-platform.md#open-decisions)。
 
-待实际业务和环境确认的事项包括 App 主题映射与 CAS、ASR/OCR/业务检索责任、上下文副本更正与删除、持久化平台[首包执行协议的确认](../../changes/021-persistent-agent-handoff/change.md)和实际业务接入，以及 AI 采用率、负载、SLO、预算、RPO/RTO、云 IAM/KMS/TLS 和故障域。容量和生产承诺以目标环境验收为准。
+待实际业务和环境确认的事项包括 App 主题映射与 CAS、ASR/OCR/业务检索责任、上下文副本更正与删除、持久化平台[首包开发基线与隔离资源](../../changes/021-persistent-agent-handoff/change.md)和实际业务接入，以及 AI 采用率、负载、SLO、预算、RPO/RTO、云 IAM/KMS/TLS 和故障域。容量和生产承诺以目标环境验收为准。
 
 ## 14. 历史设计与取代关系
 

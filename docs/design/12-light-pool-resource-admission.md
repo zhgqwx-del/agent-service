@@ -146,9 +146,9 @@ interrupt、审批决策、动态工具结果回传走 control lane；状态/原
 
 ### 4.5 与 Manager 受理和调度的衔接（规划未实现，待评审）
 
-13-A 在本机隔离试验中为[入口与控制请求](../../changes/021-persistent-agent-handoff/design.md#p0-7)保留有限容量。验证 Runner 全停或执行饱和时，经 Router 仍能查询、暂停和提交取消意图，新增工作只在 Manager 的队列限额内受理。Runner 返回容量拒绝时，Manager 保留已提交的 Task，按原许可、执行收据和传输证据核对，缺证待核。封闭入口后仍须确认原工作排空，才能归还执行名额。单次拒绝或本地名额释放均不重置[任务预算](../../changes/021-persistent-agent-handoff/design.md#p0-6)。
+13-A 在本机隔离试验中为[入口与控制请求](../../changes/021-persistent-agent-handoff/design.md#p0-7)保留有限容量。验证 Runner 全停或执行饱和时，经 Router 仍能查询、暂停和提交取消意图，新增工作只在 Manager 的队列限额内受理。Runner 返回容量拒绝时，Manager 保留已提交的 Task，按原许可、执行收据和传输证据核对，缺证待核。封闭入口后仍须确认原工作排空，才能归还执行名额。原 Run 确未受理且关代后，在剩余次数内沿用原预留重领。已受理后创建关联 Run 须另争名额。任务已应用结果也可能仍在排空。单次拒绝或本地名额释放均不重置[任务预算](../../changes/021-persistent-agent-handoff/design.md#p0-6)。
 
-13-B 接入后台工作时，先验证交互、后台与控制请求各自可用的容量。13-C 若承诺共享 Runner 上普通会话与受管工作之间的占用隔离，应将两条路径按实际租户和用户纳入同一准入器，并按[验收矩阵](#acceptance)混合施压。只测 Manager 排队无法证明 Runner 的执行份额。
+13-B 接入后台工作时，先验证交互、后台与控制请求各自可用的容量。[已承诺的工作与建议](13-persistent-agent-platform.md#attention-and-feedback)分别计量，到期提醒不应被普通调查占满的队列阻塞。Manager 的调查、控制和失效清理各有容量边界。检查控制库连接、适配器并发及有效进展，单看 Runner 空闲数不足以证明。13-C 若承诺共享 Runner 上普通会话与受管工作之间的占用隔离，应将两条路径按实际租户和用户纳入同一准入器，并按[验收矩阵](#acceptance)混合施压。只测 Manager 排队无法证明 Runner 的执行份额。
 
 <a id="io-boundary"></a>
 

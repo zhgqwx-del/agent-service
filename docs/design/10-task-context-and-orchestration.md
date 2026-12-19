@@ -127,9 +127,9 @@ flowchart LR
 
 长期预算是立项前置：现有受管family以根turn为界，不自动累计后继普通turn。未来稳定且owner-scoped的执行组要覆盖每轮主模型、主turn前摘要及工具准入；child usage只汇集已有账务，不二次计费。它只能额外收紧准入，不能增加工具权限或替代MySQL authority；估价与响应后结算仍不升级成金融级硬预授权。
 
-**13-A 的任务边界（冻结候选，未实现）。** 短问答、一次性任务和目标草稿均由 Manager 登记 Task。草稿仅保存意图。可执行 Task 只允许一个逻辑动作，最多两个 Run，合计最多一次实际模型派发。Manager 在控制库中分别对[首次受理与旧领取世代关闭](../../changes/021-persistent-agent-handoff/design.md#p0-1)、[最终派发许可与暂停](../../changes/021-persistent-agent-handoff/design.md#p0-2)作串行裁决。从未受理且旧世代关闭后，换领取者沿用原执行键。已受理时须封闭双方入口、确认无许可且无外发、实际排空并结清原预留，且[任务预算](../../changes/021-persistent-agent-handoff/design.md#p0-6)仍允许时，才可登记第二个 Run。证据不足时沿原键待核。
+**13-A 的任务边界（规格已冻结，未实现）。** 短问答、一次性任务和目标草稿均由 Manager 登记 Task。草稿仅保存意图。可执行 Task 只允许一个逻辑动作，最多两个 Run，合计最多一次实际模型派发。Manager 在控制库中分别对[首次受理与旧领取世代关闭](../../changes/021-persistent-agent-handoff/design.md#p0-1)、[最终派发许可与暂停](../../changes/021-persistent-agent-handoff/design.md#p0-2)作串行裁决。每 Run 最多两次执行领取。从未受理且旧世代关闭后，允许的重领沿用原执行键和原预留。已受理时须封闭双方入口、确认无许可且无外发、实际排空并结清原预留，且[任务预算](../../changes/021-persistent-agent-handoff/design.md#p0-6)仍允许时，才可登记第二个 Run。证据不足时沿原键待核。
 
-核对者独立领取，旧核对响应不得覆盖当前状态。Runner 的终态与 Manager 能否采用结果分别判定。失权后的[原派发结算](../../changes/021-persistent-agent-handoff/design.md#p0-5)不能推进当前任务或使候选正文可读。13-A 的目标草稿不启动日程，跨周预算和[持久等待](13-persistent-agent-platform.md#durable-wait)在 13-B 另验。
+核对者独立领取，旧核对响应不得覆盖当前状态。Runner 的终态与 Manager 能否采用结果分别判定。失权后的[原派发结算](../../changes/021-persistent-agent-handoff/design.md#p0-5)不能推进当前任务或使候选正文可读。13-A 的目标草稿按试验档单独计存储和到期，不启动日程，跨周预算和[持久等待](13-persistent-agent-platform.md#durable-wait)在 13-B 另验。
 
 ## 5. 对人输出与进度观察
 

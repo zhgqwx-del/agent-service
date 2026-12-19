@@ -37,6 +37,8 @@ Runtime 来源 head 更新提交后，后续权威检查不得再准入旧修订
 
 13-B 的[本人体重周报](13-persistent-agent-platform.md#record-window-evidence)拟将一个授权统计窗口映射为单来源，绑定业务修订、用途策略与快照摘要。业务更正或撤权通知可能晚于提交，取数、实际派发、发布、发送及正文回读须分别核验当前业务证据，无法核实时等待或拒绝。验收时在业务方签发收据后、Manager 关联前提交变更，并延迟通知，验证旧收据无法重新开放正文或触发通知。另测更正发生在业务核验后、平台关联前，列表、预览、发送和回读各自拒绝失效内容。
 
+本设计为直连来源会话保留的 SSE 不授予受管报告的观察权。13-B 受管会话同时满足来源限制和[受管隔离](../../changes/021-persistent-agent-handoff/design.md#p0-3)。发布前 Manager 只提供获准的进度，普通事件总线、热重放和客户端均不可得到候选内容或引用。发布后按[业务收据和当前读取权](13-persistent-agent-platform.md#record-release-authorization)披露。仅用 Memory 选择调查主题也要复核依赖，不因此扩大首个窗口的入模来源。
+
 <a id="source-control"></a>
 
 ## 2 来源权威与身份
