@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1344" height="850" viewBox="0 0 1344 850" fill="#182c42" role="img" aria-labelledby="title description">
+  <title id="title">点滴多模态输入策略</title>
+  <desc id="description">图片视觉问答复用 agent-service 的图片输入。用图片或视频记录时，在点滴上游生成可核验的候选，用户确认后由 RecordService 保存。明确请求反馈且授权有效时，按需交给 agent-service。仅就视频提问时，上游证据用于本次回答。使用原件或派生产物前核对权限、用途与版本。</desc>
+  <defs>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+      .title { font-size: 44px; font-weight: 700; letter-spacing: 1px; }
+      .subtitle { font-size: 21px; fill: #4b5e72; }
+      .eyebrow { font-size: 15px; font-weight: 600; letter-spacing: 1px; fill: #4b5e72; }
+      .column { font-size: 19px; font-weight: 600; }
+      .heading { font-size: 25px; font-weight: 700; }
+      .body { font-size: 18px; fill: #374f63; }
+      .small { font-size: 16px; fill: #3b5267; }
+      .blue-label, .green-label, .purple-label, .footer-label { font-size: 16px; font-weight: 600; }
+      .blue-label { fill: #254f9d; }
+      .green-label { fill: #146552; }
+      .purple-label, .optional { fill: #614c79; }
+      .optional { font-size: 16px; }
+      .footer-body { font-size: 16px; }
+      .connector { fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+  </defs>
+
+  <rect width="1344" height="850" rx="24" fill="#f7f9fc"/>
+  <path d="M56 58 H80" stroke="#315db1" stroke-width="4" stroke-linecap="round"/>
+  <text x="94" y="64" class="eyebrow">架构讨论稿 · 2026-12-22</text>
+  <text x="56" y="119" class="title">点滴多模态输入策略</text>
+  <text x="57" y="158" class="subtitle">图片问答保留视觉信息，拍照记数和视频整理先产出可核验的证据。</text>
+  <path d="M56 187 H1288" stroke="#d5dfe8"/>
+
+  <text x="56" y="223" class="column">用户入口</text>
+  <text x="336" y="223" class="column">点滴后端与 RecordService</text>
+  <text x="1012" y="223" class="column">agent-service</text>
+
+  <path d="M264 431 H300" class="connector" stroke="#8799ab"/>
+  <path d="M300 431 V320 H331 M323 315 L331 320 L323 325" class="connector" stroke="#315db1"/>
+  <path d="M300 431 V540 H331 M323 535 L331 540 L323 545" class="connector" stroke="#17735f"/>
+  <circle cx="300" cy="431" r="5" fill="#f7f9fc" stroke="#5f7487" stroke-width="2.5"/>
+  <path d="M928 320 H1007 M999 315 L1007 320 L999 325" class="connector" stroke="#315db1"/>
+  <path d="M610 540 H660 M652 535 L660 540 L652 545" class="connector" stroke="#17735f"/>
+  <path d="M928 540 H1007" class="connector" stroke="#716484" stroke-dasharray="5 6"/>
+  <path d="M999 535 L1007 540 L999 545" class="connector" stroke="#716484"/>
+  <text x="970" y="523" text-anchor="middle" class="optional">按需</text>
+
+  <rect x="56" y="361" width="208" height="146" rx="15" fill="#fff" stroke="#cdd9e4" stroke-width="1.5"/>
+  <text x="76" y="399" class="heading">点滴 App</text>
+  <text x="76" y="431" class="body">图片 / 视频 / 文字</text>
+  <text x="76" y="460" class="small">区分记录与问答意图</text>
+  <text x="76" y="483" class="small">有歧义时请用户确认</text>
+
+  <rect x="336" y="244" width="592" height="153" rx="15" fill="#eef4ff" stroke="#b6cbed" stroke-width="1.5"/>
+  <text x="358" y="278" class="blue-label">视觉问答</text>
+  <text x="358" y="313" class="heading">按问题准备图片</text>
+  <text x="358" y="345" class="body">经授权的整图或局部，可附 OCR 辅助文字</text>
+  <text x="358" y="373" class="small">例如「截图里的曲线拐点在哪里？」</text>
+
+  <rect x="1012" y="244" width="276" height="153" rx="15" fill="#eef4ff" stroke="#b6cbed" stroke-width="1.5"/>
+  <text x="1033" y="278" class="blue-label">复用普通 Turn 图像通道</text>
+  <text x="1033" y="313" class="heading">兼容的视觉模型</text>
+  <text x="1033" y="345" class="body">接收本次有界图片证据</text>
+  <text x="1033" y="373" class="small">按路由核对能力与授权</text>
+
+  <rect x="336" y="453" width="274" height="176" rx="15" fill="#ecf7f2" stroke="#aecfc4" stroke-width="1.5"/>
+  <text x="358" y="487" class="green-label">从图片或视频记数据</text>
+  <text x="358" y="520" class="heading">媒体处理模块</text>
+  <text x="358" y="553" class="body">OCR、转写、时间戳帧</text>
+  <text x="358" y="580" class="small">生成候选字段、来源及缺失项</text>
+  <text x="358" y="605" class="small">长视频在上游异步处理</text>
+
+  <rect x="665" y="453" width="263" height="176" rx="15" fill="#ecf7f2" stroke="#aecfc4" stroke-width="1.5"/>
+  <text x="686" y="487" class="green-label">确认与保存</text>
+  <text x="686" y="520" class="heading">RecordService</text>
+  <text x="686" y="553" class="body">校验数值、单位与修订</text>
+  <text x="686" y="580" class="small">经确认后写入并返回回执</text>
+  <text x="686" y="605" class="small">仅保存到此完成</text>
+
+  <rect x="1012" y="453" width="276" height="176" rx="15" fill="#f4f0f8" stroke="#d4c7e2" stroke-width="1.5"/>
+  <text x="1033" y="487" class="purple-label">请求反馈且授权有效</text>
+  <text x="1033" y="520" class="heading">基于结构化证据</text>
+  <text x="1033" y="553" class="body">读取当前有效的业务投影</text>
+  <text x="1033" y="580" class="small">生成分析或进行追问</text>
+  <text x="1033" y="605" class="small">周期回顾规划使用授权窗口</text>
+
+  <rect x="336" y="644" width="952" height="41" rx="9" fill="#eef4ff" stroke="#b6cbed"/>
+  <text x="358" y="670" class="blue-label">仅就视频提问</text>
+  <text x="483" y="670" class="small">上游按问题提取字幕、转写或时间戳帧，用于本次回答。</text>
+
+  <rect x="56" y="706" width="1232" height="104" rx="15" fill="#1c324a"/>
+  <path d="M461 728 V789 M873 728 V789" stroke="#486078"/>
+  <text x="78" y="750" class="footer-label" fill="#fff">按需回看</text>
+  <text x="78" y="780" class="footer-body" fill="#dce8f2">证据不足且授权有效时，取局部图或帧复核。</text>
+  <text x="483" y="750" class="footer-label" fill="#fff">保留证据定位</text>
+  <text x="483" y="780" class="footer-body" fill="#dce8f2">候选字段带原件版本、区域或时间段。</text>
+  <text x="895" y="750" class="footer-label" fill="#fff">限制后续使用</text>
+  <text x="895" y="780" class="footer-body" fill="#dce8f2">派发前复核用途、修订与授权。</text>
+</svg>

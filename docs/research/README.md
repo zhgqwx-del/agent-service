@@ -30,6 +30,7 @@
 | [10 Microsoft FreeHand](10-freehand-harness-analysis.md) | 2026-12-07；FreeHand 源码 `67dfee3`，论文 arXiv v1。 | 静态研究极简模型接口、运行循环、可编辑上下文及权限边界；对照 Pi、OpenCode、DeepSeek Harness、Hermes、OpenClaw，分别记录论文评测版本与架构对照版本。 |
 | [11 AgentScope Durable](11-agentscope-durable-analysis.md) | 2026-12-14，用户提供 HTML 和 AgentScope Java `v2.1.0-beta2 / 653e23a`。 | 静态核对 ReAct、Harness、持久执行和 Brain/Hands 边界，对照设计 13 的 Manager 与 Runner，提出恢复、等待和派发的候选细化。 |
 | [12 Personal Agent 调研与设计评审](12-personal-agent-landscape-and-design-review.md) | 2026-12-14～15，五款产品的一手资料、技术分享、GitHub 和社区例证，仓库基线 `5c8513e`。 | 产品与技术定义，五款产品的流程、运行环境及证据边界，[工程与社区补查](12-personal-agent-landscape-and-design-review.md#follow-up-evidence)，以及记录型场景对设计 13 的参考。 |
+| [15 点滴多模态输入策略](15-diandi-multimodal-input-strategy.md) | 2026-12-22，七款产品的公开资料，点滴与 agent-service 静态对照。 | 比较原生图片输入和上游媒体提取，提出点滴记录、视觉问答和视频的分流方案及首轮验证。附 [SVG 架构图](assets/diandi-multimodal-input-strategy.svg)。 |
 | [16 Personal Agent 的模型训练与 MaaS 选型](16-personal-agent-model-training-strategy.md) | 2026-12-22，Instinct 创始人访谈、Meta 技术披露和模型服务资料，项目基线 `d43b905`。 | 比较 MaaS、后训练、部署开放权重和自研基座，核对两家公开训练事实，并提出[训练立项门槛](16-personal-agent-model-training-strategy.md#training-decision-gates)与点滴周报对照。 |
 | [dsh MCP / Skills 部分笔记](partials/dsh-mcp-skills-subsystem.md) | `ddefc45` / 2026-09-17。 | 中断任务的部分产出，仅补充 04；不是独立完成的兼容性调查。 |
 
