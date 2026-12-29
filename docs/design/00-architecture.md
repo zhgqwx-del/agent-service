@@ -641,6 +641,7 @@ flowchart TB
 
 `web_fetch`实现使用原生匿名HTTP(S) GET，校验全部DNS答案、把选定公网IP绑定到实际socket，并保留原hostname、Host/SNI与TLS证书身份校验；拒绝redirect并保持有界读取。实现见[`public-web.ts`](../../packages/core/src/tools/builtin/public-web.ts)及[`web-fetch-tool.ts`](../../packages/core/src/tools/builtin/web-fetch-tool.ts)，25个原生HTTP/TLS用例已通过，最终发布状态见PROGRESS。取消与deadline触发后会协作式等待DNS lookup结清及native资源关闭，不承诺15秒硬返回；导出的`assertPublicHost`仍只是预检，不能当作其它调用路径的socket能力。dynamic tool是活跃turn内反向委托，pending和默认等待期限不构成通用durable任务队列；跨重启结果仍按未知副作用合同处理。
 
+[设计 14 方案 C](14-connectors.md#deployment)保留现有双角色和 MCP 直连。平台托管设备、云账号或订阅时才选配独立 Connector。未使用这些能力的路径无需新增启动或就绪依赖。分工见[设计 13 目标拓扑](13-persistent-agent-platform.md#connector-architecture)与[MCP 和凭据归属](14-connectors.md#mcp-boundary)。原 MCP 出站限制和 13-A 受管范围保持不变。
 
 ### 7.2 MCP
 

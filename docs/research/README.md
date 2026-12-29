@@ -33,6 +33,7 @@
 | [13 单入口持续对话](13-long-lived-conversation-sessions.md) | 2026-12-22，Dot 官方说明、公开接口、论文和项目源码静态核对。 | 主对话、主题与执行 Session 的关系，[自动换题](13-long-lived-conversation-sessions.md#routing-decisions)、[上下文恢复](13-long-lived-conversation-sessions.md#topic-context-recovery)、App 映射和原型验收。 |
 | [15 点滴多模态输入策略](15-diandi-multimodal-input-strategy.md) | 2026-12-22，七款产品的公开资料，点滴与 agent-service 静态对照。 | 比较原生图片输入和上游媒体提取，提出点滴记录、视觉问答和视频的分流方案及首轮验证。附 [SVG 架构图](assets/diandi-multimodal-input-strategy.svg)。 |
 | [16 Personal Agent 的模型训练与 MaaS 选型](16-personal-agent-model-training-strategy.md) | 2026-12-22，Instinct 创始人访谈、Meta 技术披露和模型服务资料，项目基线 `d43b905`。 | 比较 MaaS、后训练、部署开放权重和自研基座，核对两家公开训练事实，并提出[训练立项门槛](16-personal-agent-model-training-strategy.md#training-decision-gates)与点滴周报对照。 |
+| [17 多租户持久化个人智能体与连接器复审](17-personal-agent-connectors-review.md) | 2026-12-28，本地 `3830bbd` 加工作树、021 受控验收记录及官方协议与产品资料。 | 复核设计 13、14 的职责、依赖、设备与云端订阅。记录缺口、实施取舍和待验边界，未实测厂商互通。 |
 | [dsh MCP / Skills 部分笔记](partials/dsh-mcp-skills-subsystem.md) | `ddefc45` / 2026-09-17。 | 中断任务的部分产出，仅补充 04；不是独立完成的兼容性调查。 |
 
 需要更新某个外部结论时，应另记实际官方仓库 URL、commit 或读取日期及验证范围，先确认同名项目身份。原文出现的仓库名和本地 clone 路径只是历史来源记录，不能当作本轮已确认的官方链接。评审发现的历史追溯另见 [review 索引](../review/README.md)。

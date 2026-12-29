@@ -1,6 +1,6 @@
 # 当前状态与验收
 
-更新于 2026-12-19。**通用部署包已完成，实际生产验收待资源。** 本页维护当前版本、正式验收和剩余事项；完整开发过程及原失败见[历史索引](history/README.md)。代码描述行为，验收只证明具名版本和范围，纯文档变更及其提交不构成新 binary 验收。各日期段落的“未提交/下一步”等按当时状态读取，后继收尾另记，不据旧段落推断当前 Git 或环境状态。
+更新于 2026-12-28。**通用部署包已完成，实际生产验收待资源。** 本页维护当前版本、正式验收和剩余事项；完整开发过程及原失败见[历史索引](history/README.md)。代码描述行为，验收只证明具名版本和范围，纯文档变更及其提交不构成新 binary 验收。各日期段落的“未提交/下一步”等按当时状态读取，后继收尾另记，不据旧段落推断当前 Git 或环境状态。
 
 ## A/B/C 与新主机 N 分源
 
@@ -81,6 +81,22 @@ Super-agent文章与原型的新增研究及后继深查见[10-31～11-01记录]
 后续细化优先验证[暂停后的发布与通知](design/13-persistent-agent-platform.md#record-release-authorization)、[记录反馈的质量](design/13-persistent-agent-platform.md#record-feedback-quality)以及[流量校准与准时交付分母](design/00-architecture.md#record-load-calibration)。先用合成样例与本机故障切点核对，真实模型质量和实际流量按对应预算及受测范围另行记录。
 
 **2026-12-19 设计 13 主动性补充（规划未实现）。** 已补[四类场景](design/13-persistent-agent-platform.md#proactive-scenarios)、[Manager 与 mem-you-service 的交互](design/13-persistent-agent-platform.md#manager-memory)、[事件响应和周期反思](design/13-persistent-agent-platform.md#proactive-loops)及[分项验收](design/13-persistent-agent-platform.md#proactive-acceptance)。13-A 范围不变。13-B 先验证本人单一窗口和获准观察。后台记忆消费、写回、跨来源发现和外部搜索各自待评审。新主机未持有原本机证据，原验收仍未独立复核。
+
+<a id="connector-plan"></a>
+
+### 2026-12-28 设计 14 多租户连接器（采用方案 C，规划未实现）
+
+[方案 C](design/14-connectors.md#deployment)保留双角色和现有 MCP 直连，按需部署独立 Connector 托管设备、云账号及外部订阅。每份授权只由一方维护。[设计 13 目标架构](design/13-persistent-agent-platform.md#connector-architecture)已关联[MCP 分工](design/14-connectors.md#mcp-boundary)、[手机日历](design/14-connectors.md#calendar)、[飞书](design/14-connectors.md#feishu)及[跨来源早报](design/14-connectors.md#combined-briefing)。
+
+**复审与后续 TODO。** [复审记录](research/17-personal-agent-connectors-review.md)列出源码接点、外部证据和风险。按[设计 13 功能依赖](design/13-persistent-agent-platform.md#feature-dependencies)和[14-A 至 14-F](design/14-connectors.md#roadmap)先验可选部署和会话隔离。设备与云端前台可并行。明确订阅的规则提醒按需接调度、事件和交付，无须先启用 Memory。自动摘要复用[受管来源入口](design/13-persistent-agent-platform.md#managed-source-execution)，跨来源合并另验。各新增域首次使用真实数据前核验撤权、删撤和恢复。本次为静态复审，未实现新服务，13-A 冻结规格、13-B 范围和正式发行角色不变。
+
+**[14-A 公共合同草案](design/14-a-connector-contracts.md)待评审，尚未实现。** 首版限本人、单空间、单绑定与单资源只读。先用合成数据逐项核对[可选部署、身份隔离、许可、回执与恢复](design/14-a-connector-contracts.md#acceptance)。后台与设备只约定接点。真实设备和厂商各自接入时另验。
+
+**前台接入详设待评审。** [14-B](design/14-b-device-calendar.md)由绑定手机在本机计算忙闲，[14-C](design/14-c-feishu.md)由 Connector 按个人授权读取指定飞书文档首批评论。两个切片都依赖 14-A，可并行推进。前台不依赖 Manager，不产生后台授权。[分端真机](design/14-b-device-calendar.md#acceptance)和[飞书测试组织](design/14-c-feishu.md#acceptance)均待实现与验收。[调研与流程图导航](research/17-personal-agent-connectors-review.md#diagram-guide)
+
+**后台详设与场景推演待评审。** [14-D 日历提醒](design/14-d-calendar-reminders.md)和[14-E 飞书持续观察](design/14-e-feishu-watch.md)分别验证设备快照和指定文档提及机器人的规则通知。[14-F 组合早报](design/14-f-combined-briefing.md)依赖后台日历证据与另验的飞书本人待办读取，无需评论订阅。规则和入模分别验收。[四个长期场景](design/13-personal-agent-scenarios.md)补充[计划交接](design/13-persistent-agent-platform.md#intent-changes)、[本人收件箱对账](design/14-a-connector-contracts.md#background)和记忆撤回的待验条件。本次只做方案推演与文档核查，未接入设备、厂商、渠道或启动开发。
+
+**多租户架构复审。** 按[共享工作与验收](design/13-persistent-agent-platform.md#shared-delivery-work)区分 13-A 试验机制和业务版新增项。重点核对[跨空间回执与长期计划](design/13-persistent-agent-platform.md#control-identity)、[受限前台路由](design/14-a-connector-contracts.md#scoped-entry)、[仅展示的结果隔离](design/14-a-connector-contracts.md#scoped-output)、[设备快照用途](design/14-d-calendar-reminders.md#snapshot-scope)、[订阅控制](design/14-e-feishu-watch.md#subscription-control)和[跨域处置](design/04-data-lifecycle.md#persistent-scope-reconciliation)。已完善设计及待验用例，未改变运行合同、试验验收或实施状态。
 
 <a id="handoff-review-021"></a>
 
