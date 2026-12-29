@@ -158,6 +158,10 @@ I/O 名额计实际受控操作，不包住整个 `task`、动态等待、审批
 
 dynamicWait 名额必须在原执行通知/started 事实可能交给客户端前预留，再移交给 exact session/turn/call 的 pending；不能先通知客户端执行，随后才因 pending 已满拒绝登记。确定拒绝时不产生新的客户端执行邀请；结果回传走 control 通道，不要求再拿一个等待名额。回传、取消或到期实际收尾后释放，迟到结果按原身份和终态核对，不复活 pending 或自动重发。
 
+[研究 26](../research/26-dynamic-tool-wait-lifecycle.md)已复现开始标记早于真实等待。接入[设计 15 的新协议](15-tool-execution-consistency.md#dynamic-waits)时，观察事件不授予领取权。容量先预留，真实等待登记后再开放领取。仅原实例可释放该份预留，关闭决定在途时不能抢先释放或移除后来者。原决定查证使用观察通道。
+
+[审批发布和中断](../research/30-approval-wait-lifecycle.md)也有登记窗口。按[设计 15](15-tool-execution-consistency.md#approval-lifecycle)分开处理持久决定与本地唤醒，答复和停止不依赖重新取得执行名额。等待审批期间不占工具 I/O。预留控制容量不能放宽权限、租约或全配置集群门禁。须验证领取后节点失联，恢复时已过截止，客户端只能按原键核对。模型和摘要的最终内容限额另按[真实派发](15-tool-execution-consistency.md#model-dispatch)验证，不能以资源准入成功推断已发送。[取消与插话](../research/37-approval-cancel-steer-race.md)须在决定时关闭准入，事件发布延迟不能占住裁决通道。[子模型已预留但未发](../research/39-subagent-provider-reservation.md)时，分别检查在用资源释放、准入次数保留与模型成本结清，不能把三者当作同一个计数。
+
 对需要执行标记的 I/O 工具，顺序建议为：实际权限/参数与策略检查 → 必要审批 → 最终身份及取消重验 → 原子预留 I/O 容量 → 原 write-ahead `markStarted` COMMIT → 使用该唯一 permit 派发实际 I/O → body/socket/本地文件工作真实结清 → 释放 → 后续结果/observer 链。marker 之前的容量不足是确定未派发；marker COMMIT 未知后不能假称未 started、换调用身份重试或删除证据。permit 的 reservation 与实际 in-flight 分开观测，但两者均占容量。
 
 pre-hook 的实际 I/O 必须先完成并释放，再预留工具 I/O；post-hook 在工具实际 I/O 结清后取得自己的名额。不能持一个全局 I/O permit，进入 hook、tool adapter 或 cleanup 后再等待同一池的第二个 permit。已预留的工具操作通过私有上下文向受控 adapter 移交，不从请求或工具参数接受 permit，也不在底层重复申请。

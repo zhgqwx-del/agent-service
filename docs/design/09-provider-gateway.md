@@ -48,7 +48,11 @@ Gateway 的 full-fleet 证明采用独立 request-local 调用，不与其它功
 
 每个真实 Pi stream/compaction 请求拥有独立的进程内请求生命周期，不能在复用的 model handle 上放共享状态。只有服务端确认尚未调用真实 vendor delegate 的治理拒绝，才能归类为 `quota_exceeded`、`draining` 或 `subject_deleting`：不产生 provider usage/0053 upstream-failure capture。
 
-quota 拒绝发生在子树 provider 预算准入之前；真正派发仍必须先获得原有 root-lease 预算，不扩张审批或工具权限。已派发后的断网、失权、流中断和释放不确定不能被当成“免费未派发”，仍须保留实际/unknown usage 及失败事实。不能从错误文本或零 token 推断这些状态。
+[首次 quota 准入](../../packages/providers/src/service.ts#L882)发生在[子树 provider 预算准入](../../packages/providers/src/service.ts#L920)之前。真正派发仍须先获得原有 root-lease 预算，再通过[最终授权及来源复核](../../packages/providers/src/service.ts#L966)，后者也可能拒绝。上述流程不扩张审批或工具权限。已派发后的断网、失权、流中断和释放不确定不能被当成“免费未派发”，仍须保留实际/unknown usage 及失败事实。不能从错误文本或零 token 推断这些状态。
+
+**工具批次与协议校验（规划）。** [研究 23](../research/23-provider-tool-call-identity.md)复现了合成分片提前合并和出站 ID 碰撞。[设计 15](15-tool-execution-consistency.md#provider-boundary)要求把派发后的本地工具批次拒绝与供应商失败分开记录，保留原请求的用量和未知成本边界。出站校验阻止下一请求，不抹去上一步派发事实。不得因本地拒绝自动换模型重派。
+
+**准备失败的例外。** [研究 32](../research/32-model-dispatch-accounting.md)在内置 audit 下观察到，本地预算拒绝、尚未发送的步骤仍会新增零 token 用量和内存计费事实。对照组关闭 audit 后相同长输入能送达模拟供应商。待按[设计 15 §3.1](15-tool-execution-consistency.md#model-dispatch)覆盖各路径的最终预算及实际派发判定。这组结果不证明发生真实费用，也未验证新增 0053 来源。
 
 同一请求在最终 Host 选模后、SDK 取 key 前创建，key/signal/fetch 绑定同一私有生命周期；预先已取消的 caller 不能先创建工厂或取 key。真实 factory 已派发且 provider/model 精确匹配的原始成功 result，只有规范的 input/output/cache-read/cache-write 至少一项为正、total 对账一致、配置价格已知时，才允许保存“配置价 × SDK 最后报告用量”的有限非负费用估计；原 result 绑定冻结 usage 快照，不从后续可变对象或 wire 副本补授权。缺 usage、全零（含真实报告零）、reasoning-only 或 total-only 保持 unknown；有正计价用量且显式零单价仍可记录合法的零估价。error/aborted 一律保守 unknown，保留已报告 token 数，不把 SDK 初始化零或部分结果当完整费用。
 
@@ -59,6 +63,23 @@ quota 拒绝发生在子树 provider 预算准入之前；真正派发仍必须�
 同步 compaction 的配额拒绝保留固定错误代码（`quota_exceeded` 对应 HTTP 429）；已经接受的异步 turn 在持久化 error event/turn 中报告闭合代码，不把此前的 202 响应改称 429。普通 provider 错误继续使用固定公开文本，不回显上游正文、URL 或 secret。
 
 真实 Pi compaction 已派发后发生错误、取消或得到空摘要时，不再静默跳过并继续当前主 turn。原始请求的私有来源只可消费一次；Host 原子保存真实 failed Turn、独立 step0 usage/匿名 billing、session 聚合及固定事件，再返回 `provider_error`。失败费用保持 unknown 并保留已报告 token；合法成功但空摘要可保留原始估价。它不生成摘要、不推进压缩水位、不发行 0053 来源；账务 COMMIT 不明时不重派。预取消在 factory/key 前停止；没有请求来源的旧自定义 summariser 异常仍沿用原兼容行为。
+
+**上段未覆盖的路径。** [研究 33](../research/33-compaction-output-and-skill-snapshots.md#summary-output)发现非空长度截断仍会提交水位。正常生成后才因保留段预算拒绝时，也可能未写原请求用量。[研究 38](../research/38-auto-compaction-idempotency.md)另确认自动摘要失败后，同一启动幂等键再次提交也能新建一次摘要请求。待按[设计 15 §10.1](15-tool-execution-consistency.md#summary-settlement)核原操作和派发身份，分别确认模型费用、摘要可用性、水位及提交后重读。保留现有 step 0 单次请求和原始估价证据约束。
+
+<a id="dispatch-evidence-plan"></a>
+
+### 普通派发的补充约束（022 v1 已定稿，未实现）
+
+以下为[设计 15 §3.2](15-tool-execution-consistency.md#transport-evidence)的[待验收目标](15-tool-execution-consistency.md#additional-acceptance)。上文的请求私有状态、SDK 快照和旧预留处理仍有下列缺口。按 [D1](../../changes/022-tool-execution-consistency/design.md#wire) 核单候选、唯一终止、原始累计报告与响应限额。按 [D4](../../changes/022-tool-execution-consistency/design.md#storage) 约束同一步骤的发送资格。受管 13-A 保留独立许可与传输约束。
+
+| 责任边界 | 内存复核发现 | 目标判定 |
+| --- | --- | --- |
+| 原操作与传输 | [41 普通请求可重复取用](../research/41-provider-request-reuse.md)。`wasDispatched()` 只证明至少进入一次 | 在可能发送前登记原操作、候选与派发身份。单次取用要抗并发，实际传输至多一次。不能因重定向、SDK 重试、重建对象或丢确认再次发送。保留独立请求并发与下文有限的未派发切换 |
+| 预留与终态 | [39 子模型已预留后最终检查拒绝](../research/39-subagent-provider-reservation.md)，未发且无账目仍可能触发整组成本未知 | 可信未派发时以专门证据结清预留，保留准入计数，无供应商账目和 0053 来源。与已发、可能已发及失主时缺证分开。不得用合成零用量满足旧 `provider_step` 约束 |
+| 响应归属 | [35 相互冲突的结束帧](../research/35-provider-conflicting-termination.md)可能改写执行决定 | 按协议核响应身份、候选和结束唯一性，拒绝矛盾的工具批次。纯用量尾帧只处理计量，不能改变结束状态 |
+| 用量与估价 | [36 原始计数矛盾或被尾帧覆盖](../research/36-provider-usage-frame-integrity.md)，SDK 重算后仍可看似自洽 | 在转换前区分字段缺失与真实零，首版只认累计值，核总量与分项、缓存和推理包含关系。原始报告和快照都通过才可沿用现有估价条件。缺证保留可证分量与未知成本，不补发请求 |
+
+P0-1 由 Provider、Pi、Host 和 Store 联合验证 AC-15-11、15。P0-2 验子树关闭和接管，P0-5 验自动与显式摘要 AC-15-16，P0-6 联验原派发和结算记录。原始分片仅用合成样例比对，生产观测不保存或打印响应正文。阶段与证据要求见[实施 TODO](../PROGRESS.md#tool-history-follow-up)。
 
 ## 验证与剩余工作
 

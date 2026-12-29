@@ -1,6 +1,6 @@
 # 当前状态与验收
 
-更新于 2026-12-28。**通用部署包已完成，实际生产验收待资源。** 本页维护当前版本、正式验收和剩余事项；完整开发过程及原失败见[历史索引](history/README.md)。代码描述行为，验收只证明具名版本和范围，纯文档变更及其提交不构成新 binary 验收。各日期段落的“未提交/下一步”等按当时状态读取，后继收尾另记，不据旧段落推断当前 Git 或环境状态。
+更新于 2026-12-29。**通用部署包已完成，实际生产验收待资源。** 本页维护当前版本、正式验收和剩余事项；完整开发过程及原失败见[历史索引](history/README.md)。代码描述行为，验收只证明具名版本和范围，纯文档变更及其提交不构成新 binary 验收。各日期段落的“未提交/下一步”等按当时状态读取，后继收尾另记，不据旧段落推断当前 Git 或环境状态。
 
 ## A/B/C 与新主机 N 分源
 
@@ -49,6 +49,22 @@ A 的四次真实 DashScope qwen3.8-max 仅验证同 SID 三轮及完整冷启�
 
 ## 下一步与阻断
 
+<a id="personal-agent-design-priority"></a>
+
+**2026-12-29 [设计 13](design/13-persistent-agent-platform.md) 与 [设计 14](design/14-connectors.md) 方案设计阶段性收口，暂不启动开发。** 保留现有方案、场景推演、待定问题和验收条件。13-A 仍限[021 冻结的试验范围](#handoff-review-021)，完整平台和连接器尚未交付。调研中的本地试验观察仅供设计参考，13-A 实现、测试及验收记录另行交付。
+
+**后续 TODO 按需处理，不设固定顺序。** 开发相应功能时再细化实施规格。若有明确需求、实现冲突、测试发现或外部依赖变化，只更新受影响的部分，不再安排全面复核。
+
+| 涉及的功能 | 届时需要明确的事项 |
+| --- | --- |
+| [日历提醒](design/14-d-calendar-reminders.md) | 根据实际设备能力和用户选择确定覆盖期限、暂停或换机后的首期和历史回看范围。保留[调研 42 的待定项](research/42-calendar-reminders-scenario-review.md#scope) |
+| [飞书持续观察](design/14-e-feishu-watch.md) | 按[实际提及对象](design/13-personal-agent-scenarios.md#watch)核对授权、订阅生效、事件接管和断线补查 |
+| [组合早报](design/14-f-combined-briefing.md) | 确认[新旧计划交接](design/13-personal-agent-scenarios.md#briefing)、本人待办授权及单源缺失时允许的处理方式 |
+| [本人周报](design/13-persistent-agent-platform.md#record-window-evidence)、[记忆与主动发现](design/13-persistent-agent-platform.md#manager-memory) | 按业务需求分别明确来源更正、撤权、记忆用途和主动跟进条件 |
+| [多租户容量与隔离](design/00-architecture.md#persistent-record-load) | 结合实际负载和部署条件核定资源限制、调度公平性与成本 |
+
+[设计 15 与本仓变更 022](#tool-history-follow-up)在 P0-0 阶段性收口。v1 规格保留，P0-1～6 暂缓。后续接入受影响的 Runtime 路径时仍须按[接入边界](design/15-tool-execution-consistency.md#integration)满足[相应验收条件](design/15-tool-execution-consistency.md#acceptance)。既有发布门禁不变。
+
 新主机 N 的 H5/SSE、环境控制、手动统一启动及两批 H5 优化的受测基线为 `5d38b2c`。该提交的 CI40321108482/attempt1 结论为 failure，沿用其具名证据。后续点滴饮水 H5 合入 `07e280a`，其主干 CI 的 `test-main (3)` 和总门禁均为 failure。点滴合入时的一次性接受按原具名范围记录。A/B/C/N 正式验收身份仍以上表为准。 [饮水集成验收](../changes/005-real-record-integration/verification.md) · [07e280a 主干 CI](https://github.com/zhgqwx-del/agent-service/actions/runs/46563029131)
 
 C 等待 Linux 主机/固定目录、DNS/TLS/网络、MySQL 身份与停写窗口、Redis binary/ACL/持久化、制品信任根、手工 R1 外部存储与职责、另行模型费用预算、监控和值守八类资源。清单与前置见[初版部署](operations/initial-production.md)。手工 R1 限健康可读源、全 writer 持续停服、先 reserve/prepare 后物理导入、0066 successor 与同 command 确认/受限冷读/resolve，不扩成 HA 或源不可读灾备。
@@ -70,7 +86,7 @@ Super-agent文章与原型的新增研究及后继深查见[10-31～11-01记录]
 | DIANDI-018 至 021 本机验证 | 018 以 Agent `efbe574` 和 Memory `94dac85` 为应用代码基线，记录本机容量、同规模恢复和两仓回归。021 的 Agent `2956d6d` 和 Memory `68760ec` 补充分角色限额、产品带载、来源失效传播和三虚拟块设备恢复。三块设备共用物理宿主和 SSD。 [来源更正验收](../changes/019-protected-source-revision/verification.md) · [分角色验证](../changes/020-worker-profile-regression/verification.md) |
 | DIANDI-022 人工签收 | 2026-12-10 签收本机交付归档，绑定 Agent `2956d6d` 和 Memory `68760ec`。 |
 | DIANDI-023 联合复验及合入 | 2026-12-14 本机受测为 Agent `cb4d225` 和 Memory `68760ec`，实际合入 `d4a5671` 和 `24fd259`，合入源码树与相应受测树一致。Memory 的 AC08 必检通过，合并提交未触发新的 CI。022 人工签收仍绑定原归档。 [Agent PR](https://github.com/zhgqwx-del/agent-service/pull/4) · [Memory PR](https://github.com/zhgqwx-del/mem-you-service/pull/5) · [Memory AC08](https://github.com/zhgqwx-del/mem-you-service/actions/runs/48708085136/attempts/1) |
-| 本轮设计复核 | Agent 工作树基于更晚的 `5c8513e`，已含后续 CI 与文档改动。完整 P0、目标故障域和设计 13 功能仍按各自候选和范围验收，原 A/B/C/N 的身份沿本页记录。 |
+| 点滴合入后的早期设计复核 | 当时 Agent 工作树基于 `5c8513e`，已含后续 CI 与文档改动。完整 P0、目标故障域和设计 13 功能仍按各自候选和范围验收，原 A/B/C/N 的身份沿本页记录。 |
 
 [阶段启动与启用条件](design/13-persistent-agent-platform.md#slice-entry-gates)已登记。13-A 的详细设计、实施规格与验收计划见[021 变更](#handoff-review-021)。13-B 接入真实业务授权，以本人体重周报验证单领域的[窗口证据与补跑](design/13-persistent-agent-platform.md#record-window-evidence)、记录回执与受控观察。13-C 补跨租户[混合容量](design/00-architecture.md#persistent-record-load)、新域恢复和正式发行证据。13-B、13-C 仍须分别确认实施规格。设计 11 的单来源隔离与设计 12 的本地准入继续按各自范围验收。
 
@@ -78,9 +94,28 @@ Super-agent文章与原型的新增研究及后继深查见[10-31～11-01记录]
 
 当前只有本机资源。13-C 可先按[单机验证范围](design/00-architecture.md#record-load-local-validation)准备两个合成租户的正确性、受压行为和本机容量证据。目标环境的持续容量、跨故障域切换和 RPO/RTO 待资源后独立验收。此处记录的是验收安排，尚无新一轮压测结果。
 
-后续细化优先验证[暂停后的发布与通知](design/13-persistent-agent-platform.md#record-release-authorization)、[记录反馈的质量](design/13-persistent-agent-platform.md#record-feedback-quality)以及[流量校准与准时交付分母](design/00-architecture.md#record-load-calibration)。先用合成样例与本机故障切点核对，真实模型质量和实际流量按对应预算及受测范围另行记录。
+后续设计需明确[暂停后的发布与通知](design/13-persistent-agent-platform.md#record-release-authorization)、[记录反馈的质量](design/13-persistent-agent-platform.md#record-feedback-quality)以及[流量校准与准时交付分母](design/00-architecture.md#record-load-calibration)的判据。将来验证时先用合成样例与本机故障切点，真实模型质量和实际流量按对应预算及受测范围另行记录。
 
 **2026-12-19 设计 13 主动性补充（规划未实现）。** 已补[四类场景](design/13-persistent-agent-platform.md#proactive-scenarios)、[Manager 与 mem-you-service 的交互](design/13-persistent-agent-platform.md#manager-memory)、[事件响应和周期反思](design/13-persistent-agent-platform.md#proactive-loops)及[分项验收](design/13-persistent-agent-platform.md#proactive-acceptance)。13-A 范围不变。13-B 先验证本人单一窗口和获准观察。后台记忆消费、写回、跨来源发现和外部搜索各自待评审。新主机未持有原本机证据，原验收仍未独立复核。
+
+<a id="always-on-follow-up"></a>
+
+### 2026-12-28 持续运行与主动跟进 TODO（规划未实现）
+
+[研究 18](research/18-always-on-agents.md#target-architecture)对照事件收件箱、定时器、记忆、权限和发件箱。[日历推演](research/42-calendar-reminders-scenario-review.md#decisions)区分了设备等待、来源换版和有效入箱。以下两类交接供[后续按需查阅](#personal-agent-design-priority)。13-A 保持原试验范围。
+
+- **确认与授权。** 用 [SC-14、15](design/13-personal-agent-scenarios.md#reply-races) 区分[答复决定与计划激活](design/13-persistent-agent-platform.md#activation-decision)，列明重启、跨端互斥答复、授权重投和撤销后的结果。确认后尚缺授权时不派发，激活不再次消费 Wait。
+- **来源和出站。** 对齐 14-A [许可失效后的原键核对](design/14-a-connector-contracts.md#dispatch-reconciliation)、14-E [激活窗口](design/14-e-feishu-watch.md#watch-activation)和[已接管事件的冲突](design/14-e-feishu-watch.md#event-conflict)。写明失效通知迟到时怎样分别判断查源、发布和实际入箱。
+
+**后续验收清单。** 下表保留 13-B 和连接器的建议验证顺序，相关功能启动时再评审实施规格。将来先用合成数据和假渠道，真实业务、真机、模型质量与通用发行分别验收。
+
+| 顺序与责任方 | 未完成的工作 | 完成条件 |
+| --- | --- | --- |
+| 先验规则，Manager 与业务适配器 | [可靠收件](design/13-persistent-agent-platform.md#wake-routing)、计划与到期发生、规则处理、本人入箱和原键核对。独立检查[队列进展](design/13-persistent-agent-platform.md#queue-progress) | 断开全部 Runner，离线、重复收件和重启后同一窗口只履约一次，模型调用为零。未知投递不换键。另开队列验证，甲租户两用户各四项、乙租户一项均符合扫描条件。前八项观察失败时，第九项和控制请求仍能推进 |
+| 同批补齐交互，Manager、BFF 与本人收件箱 | [一次性跟进](design/13-persistent-agent-platform.md#follow-up-timers)、持久 Wait、[跨端卡片答复](design/14-a-connector-contracts.md#reply-actions)与停用 | 用 [SC-11～15](design/13-personal-agent-scenarios.md#reply-races) 对调改约、最终答复、暂停、到期、授权和撤销次序。歧义不消费，合格答复只应用一次，失效提醒不再发，等待期间不占用 Runner |
+| 再验本人周报，业务方、Manager 与 Runner | [每次 Run 的最小输入和结果验证](design/13-persistent-agent-platform.md#run-context)、单来源分配与修订、独立用量结算、授权发布 | 以权威统计校验候选。更正或撤权后阻止旧证据继续使用，查回原收据不产生重复派发。真实接入前满足[阶段条件](design/13-persistent-agent-platform.md#slice-entry-gates)和[跨域处置](design/04-data-lifecycle.md#persistent-scope-reconciliation) |
+| 按功能并行，业务方与 Connector | [14-A 至 14-F](#connector-plan) 前台、各自来源及后台交付 | 前台单独验隔离。14-D/E 按需复用规则路径，14-F 另验本人待办与联合授权。单向通知无需实现答复动作 |
+| 随各路径验收，产品与平台 | [近期交付视图](design/13-persistent-agent-platform.md#recent-deliveries)和[多日回放](design/13-persistent-agent-platform.md#proactive-replay) | 逐项核对承诺、静默、漏交、误打扰、重复和有效发现成本。背景记忆、写回、跨来源反思及外部动作分别评审 |
 
 <a id="connector-plan"></a>
 
@@ -88,7 +123,9 @@ Super-agent文章与原型的新增研究及后继深查见[10-31～11-01记录]
 
 [方案 C](design/14-connectors.md#deployment)保留双角色和现有 MCP 直连，按需部署独立 Connector 托管设备、云账号及外部订阅。每份授权只由一方维护。[设计 13 目标架构](design/13-persistent-agent-platform.md#connector-architecture)已关联[MCP 分工](design/14-connectors.md#mcp-boundary)、[手机日历](design/14-connectors.md#calendar)、[飞书](design/14-connectors.md#feishu)及[跨来源早报](design/14-connectors.md#combined-briefing)。
 
-**复审与后续 TODO。** [复审记录](research/17-personal-agent-connectors-review.md)列出源码接点、外部证据和风险。按[设计 13 功能依赖](design/13-persistent-agent-platform.md#feature-dependencies)和[14-A 至 14-F](design/14-connectors.md#roadmap)先验可选部署和会话隔离。设备与云端前台可并行。明确订阅的规则提醒按需接调度、事件和交付，无须先启用 Memory。自动摘要复用[受管来源入口](design/13-persistent-agent-platform.md#managed-source-execution)，跨来源合并另验。各新增域首次使用真实数据前核验撤权、删撤和恢复。本次为静态复审，未实现新服务，13-A 冻结规格、13-B 范围和正式发行角色不变。
+**[方案设计已阶段性收口](#personal-agent-design-priority)。** 保留[调研 17 的源码依据](research/17-personal-agent-connectors-review.md)、[调研 42 的日历场景](research/42-calendar-reminders-scenario-review.md#edges)、[设计 13 功能依赖](design/13-persistent-agent-platform.md#feature-dependencies)和[14-A 至 14-F 的验收顺序](design/14-connectors.md#roadmap)。以下待评审事项留到相应功能开发时处理。
+
+**后续验收范围。** 设备与云端前台可并行。明确订阅的规则提醒按需接调度、事件和交付，无须先启用 Memory。自动摘要复用[受管来源入口](design/13-persistent-agent-platform.md#managed-source-execution)，跨来源合并另验。各新增域首次使用真实数据前核验撤权、删撤和恢复。暂不启动开发，13-A 与 13-B 的范围和正式发行角色不变。
 
 **[14-A 公共合同草案](design/14-a-connector-contracts.md)待评审，尚未实现。** 首版限本人、单空间、单绑定与单资源只读。先用合成数据逐项核对[可选部署、身份隔离、许可、回执与恢复](design/14-a-connector-contracts.md#acceptance)。后台与设备只约定接点。真实设备和厂商各自接入时另验。
 
@@ -97,6 +134,53 @@ Super-agent文章与原型的新增研究及后继深查见[10-31～11-01记录]
 **后台详设与场景推演待评审。** [14-D 日历提醒](design/14-d-calendar-reminders.md)和[14-E 飞书持续观察](design/14-e-feishu-watch.md)分别验证设备快照和指定文档提及机器人的规则通知。[14-F 组合早报](design/14-f-combined-briefing.md)依赖后台日历证据与另验的飞书本人待办读取，无需评论订阅。规则和入模分别验收。[四个长期场景](design/13-personal-agent-scenarios.md)补充[计划交接](design/13-persistent-agent-platform.md#intent-changes)、[本人收件箱对账](design/14-a-connector-contracts.md#background)和记忆撤回的待验条件。本次只做方案推演与文档核查，未接入设备、厂商、渠道或启动开发。
 
 **多租户架构复审。** 按[共享工作与验收](design/13-persistent-agent-platform.md#shared-delivery-work)区分 13-A 试验机制和业务版新增项。重点核对[跨空间回执与长期计划](design/13-persistent-agent-platform.md#control-identity)、[受限前台路由](design/14-a-connector-contracts.md#scoped-entry)、[仅展示的结果隔离](design/14-a-connector-contracts.md#scoped-output)、[设备快照用途](design/14-d-calendar-reminders.md#snapshot-scope)、[订阅控制](design/14-e-feishu-watch.md#subscription-control)和[跨域处置](design/04-data-lifecycle.md#persistent-scope-reconciliation)。已完善设计及待验用例，未改变运行合同、试验验收或实施状态。
+
+<a id="tool-history-follow-up"></a>
+
+### 2026-12-29 设计 15 与变更 022 · 普通工具执行、派发与上下文恢复（阶段性收口）
+
+**保留 P0-0 定稿，暂缓开发。** 研究 19～41 保留为修复前证据，不继续全面复核。如遇 13、14 的具体接入冲突、可复现的新证据、实施可行性或成本问题，或 Pi、Provider SDK、Store 的关键行为变化，只复核[受影响的决策与验收项](../changes/022-tool-execution-consistency/change.md#freeze)。开发另行确认。
+
+[研究 19～41](research/README.md#runtime-tool-findings)以 `main / 1cc0ca4` 加当时工作树为基线，含未合入的 13-A 改动。[统一修复设计](design/15-tool-execution-consistency.md)保留[原十组验收](design/15-tool-execution-consistency.md#acceptance)，增加[十组边界验收](design/15-tool-execution-consistency.md#additional-acceptance)。下表只记录修复前现象。2026-12-29 的[整体复核](research/README.md#runtime-preflight-findings)新增七项，另四个边界并入原研究。尚未修改实现。涉及工具的 13、14 复用前先核相应条件。13-A 仍限无工具、无历史输入，13-B 无工具来源取证及各连接器业务授权按原范围独立验收。
+
+| 问题 | 已观察到的现象 | 还需覆盖 |
+| --- | --- | --- |
+| [19 历史与 Skill](research/19-tool-result-history-mismatch.md) | 原结果 A、B 在下一轮变 B、B。5,000 项窗口中孤立结果掩盖未知。同轮重号可漏快照或误占 Blob 读取预算 | MySQL 截断与缺项、历史歧义、已有摘要及跨进程恢复 |
+| [20 动态回包](research/20-dynamic-tool-late-results.md) · [26 等待时机](research/26-dynamic-tool-wait-lifecycle.md) | 进程内 Runner 普通与子任务路由都可误收旧 A。审批后仍可能未登记等待。Bridge 旧监听可删新等待 | 真实 Router、SDK、新旧端、失权、中断和超时竞争。Host 旧信号独立触发待验 |
+| [21 压缩切点](research/21-steer-compaction-boundary.md) · [24 插话消费](research/24-steer-consumption-order.md) · [25 状态与截短](research/25-tool-result-semantics.md) | 自动与显式压缩都可在插话处提交错误水位。无压缩时也会重排对话。出站和摘要均可能无法区分同文成败 | 未消费输入、反复压缩、提交前后故障、完整组预算及供应商转换 |
+| [22 同批重号](research/22-same-step-tool-call-identity.md) · [23 模型适配器](research/23-provider-tool-call-identity.md) | 实际执行却缺开始标记，合成逐次改参下审批与执行错配。另见合并结果、重复用量写入被拒、SSE 合并和出站改名冲突 | 不从合成样例推断默认配置绕过或实际多计费。核真实配置、外部效果、原始分片与最终请求 |
+| [27 子任务预算](research/27-subagent-tool-budget.md) | 用户明确拒绝且未开始，子工具预留仍记为未知。该样例的模型步骤均已结算 | 区分准入次数、未派发、未知预留和费用。验证子收尾、根收尾与失主修复 |
+| [28 响应完整性](research/28-provider-tool-argument-integrity.md) · [29 参数规范化](research/29-tool-argument-normalization.md) | 缺结束字符的参数可执行，完整 JSON 经 SDK 转换后审批、执行值一致，持久项和后续请求仍为转换前值 | 固定各协议的合法结束、参数转换与拒绝条件，核真实出站内容 |
+| [30 审批](research/30-approval-wait-lifecycle.md) · [31 动态声明](research/31-dynamic-tool-declaration-authority.md) | 中断后可遗留许可。同名换声明免批，忙时声明会被忽略 | 在决定提交前后注入停止、丢确认和失权。验证旧授权退出、错代节点和存量流 |
+| [32 模型派发](research/32-model-dispatch-accounting.md) · [33 摘要与快照](research/33-compaction-output-and-skill-snapshots.md) | 未发送多出零用量行，已生成摘要却可漏记用量。截断摘要推进水位，未消费 Skill 跨轮传播 | 完整预算、派发与结算分别对账，自动及显式压缩后核正文角色和次数 |
+| [34 子审批接管](research/34-subagent-approval-takeover.md) · [换号再派发](research/20-dynamic-tool-late-results.md#effect-retry) | 子 Turn 中断仍可留下待决行。模拟模型换号可再次进入等待 | 覆盖多级子任务、真实 MySQL 及重启。分别核工具调用与业务动作，未证明实际外部重复效果 |
+| [35 冲突终止](research/35-provider-conflicting-termination.md) · [36 用量尾帧](research/36-provider-usage-frame-integrity.md) | 后一个空终止帧可让工具执行，部分用量报告可覆盖先前值 | 双向冲突、原始报告、缓存与计价、合法兼容配置 |
+| [37 取消后插话](research/37-approval-cancel-steer-race.md) · [39 模型预留](research/39-subagent-provider-reservation.md) | 已返回取消仍能插话。模型准入后明确未发，整组仍可能因未知成本停止 | 两种插话、拒绝对照、根和多级子树、最终复核及封存 |
+| [38 同键摘要](research/38-auto-compaction-idempotency.md) · [41 传输复用](research/41-provider-request-reuse.md) | 主 Turn 前失败的同键重送产生第二次摘要。直接两次取用普通请求对象可进入两次模拟传输 | 原操作、同一步骤多个候选与单一传输入口分别计数。未证 SDK 自动重试 |
+| [40 即时错误](research/40-immediate-tool-result-mismatch.md) | 小上限下即时请求为原校验错误，新轮已换成超限标记 | 正常与即时错误、内联与 Blob，实际查看传输正文和状态 |
+
+**四个边界。** [同序分页](research/19-tool-result-history-mismatch.md#tied-seq-window)和[压缩切点](research/21-steer-compaction-boundary.md#tied-seq-cut)按同一边界验收。后者已有规划函数对照。另核[历史终态子任务待办](research/34-subagent-approval-takeover.md#legacy-pending)、[旧端答复新审批](research/31-dynamic-tool-declaration-authority.md#approval-version)、[收据到期与业务动作](research/20-dynamic-tool-late-results.md#operation-retention)，三项均待真实升级或恢复验证。
+
+**P0-0 完成。** 2026-12-29 按用户要求结束全面复核，固定[变更 022 v1](../changes/022-tool-execution-consistency/change.md#freeze) 的[四项决策](../changes/022-tool-execution-consistency/change.md#questions)。沿用[8 项需求与 20 组 AC](../changes/022-tool-execution-consistency/spec.md)，相应[调用方行为](../changes/022-tool-execution-consistency/ux-design.md)、[验收对照](../changes/022-tool-execution-consistency/test-plan.md#decisions)和[阶段交接](../changes/022-tool-execution-consistency/tasks.md#exit)已同步。规格冻结仅限文档，产品未修复，P0-1～6 均未开始。
+
+- [D1](../changes/022-tool-execution-consistency/design.md#wire) 限现有 Chat Completions，核唯一终止、原始累计用量和单次传输。[D2](../changes/022-tool-execution-consistency/design.md#client) 将动态执行、新版审批与显式压缩移至独立版本入口，普通无工具对话保留。
+- [D3](../changes/022-tool-execution-consistency/design.md#intake) 先绑定付费摘要，再允许发送。无键不隐式发摘要，未决不随普通收据到期解锁。[D4](../changes/022-tool-execution-consistency/design.md#storage) 沿用原事务，补三类持久关联与模型未发终态。真实 DDL、权限、并发与迁移在首次改动阶段验证。
+
+**暂缓的实施 TODO。** 下表仅表示 022 内部顺序。若后续获准开发，从 P0-1 的 AC-15-11、15 开始，先对照正常流、冲突终止、重复取用和用量矛盾，再接入前置操作、步骤唯一性和模型预留。每阶段用同一输入保留修复前后差异，登记实际候选、受测范围及未过条件。发现编号与风险优先级见[研究对照](research/README.md#runtime-boundary-findings)。
+
+| 顺序 | 责任模块与交付条件 | 对应设计 15 |
+| --- | --- | --- |
+| P0-0 | 已定稿。按 022 v1 交接，保留修复前观察与未验项 | AC-15-01～20 的输入、故障位置与预期 |
+| P0-1 | Provider、Pi、Host、Store 先验响应与最终出站、原操作及摘要候选登记、唯一传输、真实用量和模型预留。未派发无供应商账目，非法批次零执行 | AC-15-01、09、10、11、15、16、18、20 |
+| P0-2 | Runtime、协议、双 Store 绑定调用、审批与关闭、规范结果、子树预留和接管、未决动作。联动 Hook、MCP、旧端授权和迁移，复核真实传输及观察 | AC-15-01、02、04、07、09、10、11、12、13、14、15、18、19、20 |
+| P0-3 | 上下文、Skill、Blob 复用原派发还原消费顺序，同序分页、旧记录缺证和摘要候选先核完整性，再核实际出站 | AC-15-02、03、06、07、08、09、12、17 |
+| P0-4 | Runner、Router、SDK 联验启动、审批端、领取、收件、待核与旧端退出。核两种插话、父链关闭和跨调用未决动作 | AC-15-04、05、07、10、13、14、19 |
+| P0-5 | Host、摘要器、Gateway 核前置操作重放、摘要结束、角色、预算与单序号切点，比较重读、再压缩和冷启动 | AC-15-02、03、06、07、08、09、15、16、17 |
+| P0-6 | 同一候选联验 Memory、真实 MySQL、Router、SDK、MCP、Hook、子任务、跨进程接管、升级及恢复。逐项写回通过与未验边界 | AC-15-01～20 |
+
+**验证时点。** 涉及 SQL、事务、鉴权、租约和数据处置的改动在所属阶段立即验证真实服务、并发、回滚与隔离。跨阶段用例在首次涉及时留证，依赖齐备后重验。P0-6 汇总同一候选的联合结果，不能替代前置门禁。真实模型、外部设备和生产验收另记范围。
+
+文档依据还包括[研究 18 目标架构](research/18-always-on-agents.md#target-architecture)和[受管来源边界](design/13-persistent-agent-platform.md#managed-source-execution)。前序复核做过一次性内存探针，观察与未验范围见[022 验收记录](../changes/022-tool-execution-consistency/verification.md)。本次只整理文档，未运行产品测试、构建或 CI，未启动服务、执行迁移或调用真实模型。新主机未持有原本机证据，原正式验收未独立复核。
 
 <a id="handoff-review-021"></a>
 

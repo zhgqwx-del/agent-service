@@ -54,6 +54,8 @@ sequenceDiagram
 
 **何时停用。** 拒绝绑定、切换账号或空间、换机、退出、撤回授权、原日历消失均先关闭本机旧选择或通道。业务方关闭对应登录或委托，Connector 推进相应代次、停止领取并通知已登记消费者。网络不可达时先在本机拒绝执行，平台无法确认有效性即不消费。更改日历或权限后需要重新确认，旧任务不跟随新默认设备。断开平台连接和在系统设置撤销 App 权限分别展示。
 
+**与后台提醒的区别。** 本人可以从获准的另一端管理计划，只有原安装可答复本次设备工作。另行开启[日历后台同步](14-d-calendar-reminders.md#snapshot-scope)后，设备已知窗口受影响但新扫描未完成时，可经业务后端先报告变化范围，不带日历正文。前台查询本身不授予后台上报或复用结果的权限。
+
 <a id="invocation"></a>
 
 ## 3. 从用户问题到设备执行
@@ -65,6 +67,8 @@ sequenceDiagram
 | 窗口 `start, end, timeZone, minDurationMinutes` | 业务端按用户选择的 IANA 时区和基准日期解析，展示绝对起止、偏移和实际时长。模型可以建议候选 | 时间歧义未澄清、跨越不存在的本地时刻且未确认、非正时长、超窗口、超过策略上限 |
 | 查询范围 | 受限会话绑定、设备和选择修订、能力版本、投影、期限。只允许返回满足条件的时段或有覆盖说明的无匹配结论 | 模型指定其他设备或日历、改日期、扩展字段、附带读取标题或联系人。批准后参数变化必须重批 |
 | 执行关联 | Runner 记录真实 `sessionId, turnId, toolItemId` 和 `operationKey, actionDigest`。Connector 保存 `invocationId, dispatchId` 及唯一领取 | 用模型调用 ID、审批项 ID、动态工具声明、SSE 事件或父任务权限代替真实调用项 |
+
+这里的 `toolItemId` 与[设计 15 的 callItemId](15-tool-execution-consistency.md#call-identity)均指 Runner 生成的调用项 ID。普通动态工具的[就绪和取消时机](../research/26-dynamic-tool-wait-lifecycle.md)不能证明设备执行资格。设备仍按本篇的专用领取和[回传合同](#result)处理，普通回包入口不得命中设备等待。 新旧版本都不得将[普通会话授权或同名声明](../research/31-dynamic-tool-declaration-authority.md)转换为设备许可。即使同一安装再次领取，也须逐次核对实际动作、设备及用户确认。[旧审批端](../research/31-dynamic-tool-declaration-authority.md#approval-version)不能代答新版设备确认。取消后尚未领取与已经可能交付须分开验证，后者仍查原效果收据。
 
 Router 按[受限路由合同](14-a-connector-contracts.md#scoped-entry)转发。Runner 在预检前核主体和设备，先记本轮意图，仅装配已批准版本的工具。首版每次显示设备别名、日期与时区、选择范围、输出与入模目的，只接受本次批准。App 在本地解析选择并展示准确名称。不能用会话级免批或同名工具的历史批准。 首验一个受限会话只启动一个逻辑 Turn。仅展示时用[结构化、无模型分支](14-a-connector-contracts.md#scoped-output)，本机展示与允许回传的投影分别核验。
 
@@ -192,7 +196,7 @@ sequenceDiagram
 | --- | --- | --- |
 | [动态工具声明](../../packages/protocol/src/session.ts#L98)、[等待桥](../../packages/core/src/tools/dynamic.ts#L13) | 参数描述、超时和取消的处理思路 | 当前桥由客户端声明，默认不审批，在内存按 Session 和调用 ID 匹配。新增受限设备工具、持久操作关联和结构化回传，不复用原等待表 |
 | [执行上下文](../../packages/core/src/tools/types.ts#L3)、[真实工具项](../../packages/core/src/session/host.ts#L3597)、[审批记录](../../packages/core/src/session/host.ts#L3818) | 工具生命周期、最终参数门禁和审批决定 | 私有上下文携带真实工具项。`Approval.itemId` 指向审批请求项，不能代替工具项。单独约束本次批准、设备和选择代次，拒绝有歧义的同批调用 ID |
-| [普通回包](../../apps/agent-runner/src/app.ts#L1517)、[子任务回包](../../apps/agent-runner/src/subagent-routes.ts#L102)、[Host 匹配](../../packages/core/src/session/host.ts#L4114) | 保持既有普通客户端行为 | 原公开通道不能满足真实 Turn、工具项和设备证明。受限结果只能经 Connector 被核权取回。子任务不继承设备资格 |
+| [普通回包](../../apps/agent-runner/src/app.ts#L1517)、[子任务回包](../../apps/agent-runner/src/subagent-routes.ts#L102)、[Host 匹配](../../packages/core/src/session/host.ts#L4114) | 保留独立普通工具通道，版本协商及旧端退出按[设计 15](15-tool-execution-consistency.md#dynamic-waits) | 原公开通道不能满足真实 Turn、工具项和设备证明。受限结果只能经 Connector 被核权取回。子任务不继承设备资格 |
 | [Host 恢复](../../packages/core/src/session/host.ts#L4507)、[资源准入规划](12-light-pool-resource-admission.md#scope) | 会话写权、孤儿收束及现有中断机制 | 新增等待限额、唯一领取、设备确认、结果收据和跨服务对账。设计 12 的全局准入仍待实现 |
 | App、业务后端和 Connector | 依赖 [14-A](14-a-connector-contracts.md#reuse) 待建的授权、许可和受限会话 | App 建两端原生读取与安装隔离。业务方建配对确认和受保护中继。Connector 建设备绑定、挑战、领取、结果验收及撤权清理 |
 

@@ -1,6 +1,8 @@
 # 14 多租户连接器设计
 
-**采用方案 C，新增能力处于设计阶段。** 保留 Router 和 Runner 的完整现有路径。需要平台托管设备、云账号或外部订阅时，才选配独立同级服务 `agent-connector`。产品可以统一展示连接，每份授权只由一个托管方维护。本文扩展[设计 13 目标架构](13-persistent-agent-platform.md#connector-architecture)，接口、制品与启用范围待评审。[当前进度](../PROGRESS.md#connector-plan)
+**采用方案 C，方案设计阶段性收口，新增能力尚未实现。** 保留 Router 和 Runner 的完整现有路径。需要平台托管设备、云账号或外部订阅时，才选配独立同级服务 `agent-connector`。产品可以统一展示连接，每份授权只由一个托管方维护。本文扩展[设计 13 目标架构](13-persistent-agent-platform.md#connector-architecture)，接口、制品与启用范围待评审。[当前进度](../PROGRESS.md#connector-plan)
+
+**[后续按需完善](../PROGRESS.md#personal-agent-design-priority)。** 暂不启动开发。保留[14-A 公共合同](14-a-connector-contracts.md#background)、[日历提醒推演](../research/42-calendar-reminders-scenario-review.md)和各来源的待验条件。开发相应连接器时，再结合实际授权、设备和厂商能力细化。
 
 **复审结论。** 分工可作为实施规格的起点。现有直连能力可继续使用。新增路径还需证明会话与外发隔离、设备可信回包、来源覆盖、撤权传播和跨服务恢复。实际接入按[验收要求](#roadmap)逐项开放。[源码核对、外部资料与取舍](../research/17-personal-agent-connectors-review.md)
 
@@ -13,6 +15,7 @@
 | 外部事件丢失、重复、撤权或恢复旧库怎么办？ | [调用回执](#invocation-receipts) · [订阅和补查](#subscription-recovery) · [旧库恢复](#cold-recovery) |
 | 用户在场、手机离线或厂商发来事件时，系统如何协作？ | [手机日历](#calendar) · [飞书](#feishu) · [跨来源早报](#combined-briefing) |
 | 后台如何持续运行，用户调整计划时怎么办？ | [14-D 日历](14-d-calendar-reminders.md) · [14-E 飞书](14-e-feishu-watch.md) · [14-F 组合](14-f-combined-briefing.md) · [完整场景推演](13-personal-agent-scenarios.md) |
+| 用户在另一台设备上答复提醒，谁来继续处理？ | [收件与交付分工](#contracts) · [本人收件箱动作](14-a-connector-contracts.md#reply-actions) · [三条后台路径](#background-decisions) · [持续运行调研](../research/18-always-on-agents.md) |
 | 从前期调研到架构和时序，按什么顺序看图？ | [调研问题与图索引](../research/17-personal-agent-connectors-review.md#diagram-guide) · [14-B 设备流程](14-b-device-calendar.md#invocation) · [14-C 云端流程](14-c-feishu.md#invocation) |
 | 今天能复用什么，后面按什么顺序做？ | [源码对照](#reuse) · [TODO 与验收](#roadmap) |
 
@@ -207,7 +210,10 @@ flowchart LR
 | 前台执行 | Runner 取当前可用能力的交集。先按最终目标、参数和授权代次登记待批动作，获得匹配的单次批准后才提交。变更了已批内容须重新确认。结果按原操作核对并限制字段、长度与可见范围 |
 | 后台执行 | Manager 持委托引用，登记触发与等待。确定性判断可直接进入交付。需模型时按[受管来源合同](13-persistent-agent-platform.md#managed-source-execution)取证，多来源须另验联合准入。模型本身没有自由访问来源的工具。触发身份、履约交接与收件箱回执见[后台共用合同](14-a-connector-contracts.md#background) |
 | 入站事件 | Connector 核来源，持久保存收件和待转发意图后回复厂商。向 Router 投送登记事件，Manager 同事务保存收件与待匹配事实后确认。逐跳重投共用原键。两次确认分别证明各方已接管该段工作 |
+| 本人答复（按需） | 用户从 App 打开收件箱条目，经 BFF、Router 向 Manager 提交[卡片动作](14-a-connector-contracts.md#reply-actions)。Manager 核原等待和当前权限。答复不走厂商事件、前台工具回包或普通会话插话 |
 | 写操作 | Connector 承担厂商写入的最终派发和核对。业务系统自有动作仍由该系统写入。未知结果保留原身份，按[派发与接管](13-persistent-agent-platform.md#execution-recovery)处理 |
+
+**一次提醒经过哪些记录。** 以飞书提及为例，Connector 的来源收件证明平台接管了厂商信号。Manager 的逻辑收件记录哪些事件、到期事项或用户答复等待处理，出站记录哪些提醒已获准交付、哪些仍待核对。业务后端才持有用户能打开的本人收件箱。每一处按原键查本方事实，只有匹配的业务收据及当时可回读的证据才能证明按约入箱。用户已读和主动答复另行记录。[近期交付的用途](13-persistent-agent-platform.md#recent-deliveries)
 
 **区分权限。** OS 允许 App 读取、用户绑定某个账号、同意数据进入模型、后台按计划读取、对外写入和发送通知分别判断。允许读取评论不会授权回复评论。工具文本和文档正文按外部数据处理，不能授予权限或成为第二次动作的回执。
 
@@ -233,8 +239,8 @@ flowchart LR
 | --- | --- |
 | 发起方 | 先登记受信操作键、用途、精确连接、能力版本、目标、最终参数摘要、期限、预算与审批依据。关联订阅意图、规则步骤及适用的 Task，或 Session、Turn 和实际工具项。模型给出的工具调用 ID 不能单独充当此键 |
 | Connector 受理 | 校验服务与当前业务资格，按主体范围、原发起方及操作键持久去重。同键异摘要拒绝，同键同摘要返回原进度。记录已受理、可取消、可能已发、已确认或待核。受理成功不证明外部执行成功 |
-| 最后一次出站 | 实际发送方按原操作领取唯一尝试，先持久记录可能派发，再查原许可、领取世代、当前授权及控制状态，通过才交给传输。暂停或取消先获裁决时不得新发。许可先成立时仍须跟踪在途、结算及结果披露资格。前台始终由 Runner 复核会话写权与操作有效性，Connector 复核来源资格 |
-| 回执、失败与接管 | 请求丢响应、进程重启或租约到期，先按原键只读核对。只有已排除旧发送者且证实此前未发，或远端明确保证同键同内容幂等且仍在有效期内，重新核权后才允许重试。限流和临时故障按提供方提示、退避与剩余预算处理。未知写入仅对账或人工核实，禁止自动改键补发 |
+| 最后一次出站 | 实际发送方按原操作领取尝试、取得唯一许可，持久记录可能已发，再查原许可、领取世代、当前授权及控制状态，通过才交给传输。暂停或取消先获裁决时不得新发。许可先成立时仍须跟踪在途、结算及结果披露资格。前台由 Runner 复核会话写权与操作有效性，Connector 复核来源资格 |
+| 回执、失败与接管 | 丢响应、进程重启、租约到期或票据失效时，首版按[14-A 原键核对](14-a-connector-contracts.md#dispatch-reconciliation)，不自动重派。后续若开放重试，须排除旧发送者且证实此前未发，或有仍有效的远端同键同内容幂等保证。重试前另核权限、厂商限流、退避和剩余预算。未知写入仅对账或人工核实，禁止改键补发 |
 
 回执及防重依据至少覆盖任务补跑、渠道重投与对账窗口。过期键必须可辨识。核对与取消保留独立容量。Manager 或 Runner记录一次逻辑调用的预算，Connector 记录各次真实外部 I/O 和限流，按原键归并计量。禁止把一次逻辑动作的多层收据重复计费。
 
@@ -258,16 +264,17 @@ sequenceDiagram
         C-->>M: 合格引用或需要刷新
         opt 快照缺失或不合格，允许刷新且仍在期限内
             M->>M: 先登记 Wait 与刷新意图
-            M->>C: 请求指定设备更新
-            C-->>B: 通知设备领取请求
-            opt 设备能够响应
+            M->>C: 只登记关联，设备领取时才向已核实例提交
+            C-->>B: 无正文提示领取
+            opt 设备完成领取且获准执行
                 B->>C: App 复核系统权限后返回获准窗口
                 C-->>M: 经 Router 递交原请求就绪事件
                 M->>M: 核原 Wait 和计划，至多消费一次
             end
         end
     and 飞书待办
-        M->>C: 按公司账号和本次范围请求待办
+        M->>C: 按公司账号和本次范围逐页请求待办
+        C->>M: 逐页取得唯一许可，标记可能已发后复查
         C->>F: 复核绑定和用户授权后读取
         F-->>C: 返回当次可见数据或拒绝
         C-->>M: 来源引用、覆盖状态和修订
@@ -383,7 +390,7 @@ sequenceDiagram
 
 ### 5.3 后台触发与离线处理
 
-用户确认「每天当地时间 07:00 在 App 给我看今天的日程」。日程标题需要另行授权。仅有忙闲权限时，只能生成时段概览。规则明确可接受的快照年龄、窗口完整性、过期处理和最迟补跑时间。 [14-D](14-d-calendar-reminders.md#trigger)首验按规则生成忙碌时段概览，模型汇总为后续可选项。
+用户确认「每天当地时间 07:00 在 App 给我看今天的日程」。日程标题需要另行授权。仅有忙闲权限时，只能生成时段概览。规则明确窗口完整性，并分别约定取数截止、快照使用期限、交付截止和正文可见期。 [14-D](14-d-calendar-reminders.md#trigger)首验按规则生成忙碌时段概览，模型汇总为后续可选项。
 
 ```mermaid
 sequenceDiagram
@@ -392,17 +399,27 @@ sequenceDiagram
     participant M as Manager
     participant H as Runner
     participant B as 业务后端 / App
-    A->>C: 按独立同步委托提交限定窗口、设备代次和序号
-    M->>M: 07 时登记本次发生，需要等待或单独交付时关联 Task
+    A->>C: 经业务后端按同步委托提交限定窗口、设备代次和序号
+    M->>M: 07:00 登记本次发生，关联当日 Task
     M->>C: 核对委托、覆盖范围、同步修订和新鲜度
     alt 快照合格
         C-->>M: 返回本次可用的来源引用
-    else 缺失或过期且仍允许刷新
+    else 缺失或过期且尚可等待
         M->>M: 先持久登记 Wait 和刷新意图
-        M->>C: 请求设备刷新，等待期间不占用 Runner
-        C-->>A: 尝试唤醒并提示领取
-        opt 设备能执行
-            A->>C: 重查权限后提交原请求的新快照
+        M->>C: 只登记等待关联，不预发许可
+        opt 允许按需刷新
+            C-->>A: 仅在可静默送达时提示设备领取
+        end
+        opt 刷新获准且设备能响应
+            A->>C: 经 BFF 提交领取请求和设备证明
+            C->>M: 按领取键核原等待和接收实例
+            M->>C: 只向已核实例提交原刷新操作
+            C-->>M: 确认受理，结束提交请求
+            C->>M: 取得唯一许可，记可能已发后复查
+            C-->>A: 仅通过时交付一次指令
+            A->>C: 本机复核权限，经业务后端提交原请求的新快照
+        end
+        opt 按需刷新或获准的自主同步满足原等待
             C->>M: 经 Router 提交已登记的就绪事件
             M->>M: 核原 Wait、当前计划与期限，至多唤醒一次
         end
@@ -414,20 +431,22 @@ sequenceDiagram
             H-->>M: 候选摘要与来源修订
         end
         M->>M: 核定规则输出或获准摘要，复核计划和当前依赖
-        M->>B: 核权后按原键写本人收件箱，额外通知单独裁决
-    else 截止仍无合格资料
+        M->>B: 核权后按原键写本人收件箱
+        B-->>M: 返回受理时刻和当时可读的依据，未知则待核
+        M->>M: 确认按约交付后另判是否提示
+    else 取数截止仍无合格资料
         M->>M: 按约跳过或标记资料不足，拒绝迟到唤醒
     end
 ```
 
-- **快照接收。** 无前台请求的主动同步也要单独核对委托、安装密钥持有、登录与绑定代次和日历选择修订。按同一生产者代次与窗口校验单调序号和内容摘要，旧序号不能覆盖新快照。同序号异摘要待核。缺页或增量序号断档时先补查，不能把缺失项解释为删除。按受信接收时间、采集时间、传输延迟上界及允许偏差判断新鲜度。无法证明采集时间时不得依靠重传或设备改时钟续鲜。设备证明只能确认来源，无法单独证明数据完整性。
+- **快照接收。** 无前台请求的主动同步也要单独核对委托、安装密钥持有、登录与绑定代次和日历选择修订。按同一生产者代次与窗口校验单调序号和内容摘要，旧序号不能覆盖新快照。可信的同序号冲突或已知变化先按[失效规则](14-a-connector-contracts.md#scope-invalidation)停用受影响的旧证据。覆盖有缺口时先补查，不能把缺失项解释为删除。按受信接收时间、采集时间、传输延迟上界及允许偏差判断新鲜度。无法证明采集时间时不得依靠重传或设备改时钟续鲜。设备证明只能确认来源，无法单独证明数据完整性。
 - **时间和版本。** 按计划时区和约定的夏令时规则算出本次发生时刻，用租户、Schedule、规则修订和发生时刻去重。变更时区或计划时关闭旧版未发资格，明确重叠时段和补跑边界。快照附绑定代次、采集时间、覆盖区间、来源修订与到期时间，展示「截至何时」。
 - **可用性承诺。** [后台推送](https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app)可能延迟或丢失。[EventKit 变更通知](https://developer.apple.com/documentation/eventkit/ekeventstorechangednotification)用于重新查询受影响窗口。离线时平台无法实时知道设备侧撤权或最新编辑。只有单独获准使用且仍有效的副本才能按快照语义消费。要求实时权限或无法确认来源版本时等待或跳过。没有快照不能得出「今天没安排」。
 - **交付降级。** 规则提醒无需调用模型。用户只同意模型摘要且入口不可用时等待或按约跳过。只有事先同意的规则概览才能替代摘要。Android 也需要设备侧权限和窗口查询，后台调度时刻受系统约束。[跨平台资料与差异](../research/17-personal-agent-connectors-review.md#devices)
 
 ### 5.4 等待与单次改期
 
-按[设计 13 的 Wait 裁决](13-persistent-agent-platform.md#durable-wait)，Manager 用持久状态等设备，Runner 无需挂一个长 Turn。有效回包和唯一唤醒在同一事务提交。暂停只收件，恢复后按当前计划和锁后时间重新判断。
+按[设计 13 的 Wait 裁决](13-persistent-agent-platform.md#durable-wait)，Manager 用持久状态等设备，Runner 无需挂一个长 Turn。[设备实际领取时](14-d-calendar-reminders.md#device-claim)才选定受理实例。有效回包的应用和唯一唤醒在同一事务提交。暂停只收件，恢复后按当前计划和锁后时间重新判断。
 
 ```mermaid
 flowchart LR
@@ -447,7 +466,7 @@ flowchart LR
     W -->|无响应至截止| N
 ```
 
-另有用户明确订阅「每次周会提前 30 分钟提醒」。**只订阅早报时不创建此规则。** 一次会议从 15:00 推迟到 16:00，按系列和稳定实例标识重算。不能用标题或变化后的开始时间推断同一实例。无法可靠关联时先补查或交由用户确认。
+另有用户明确订阅「每次周会提前 30 分钟提醒」。**只订阅早报时不创建此规则。** 即使用户只订会前提醒，也要按授权提前确认可覆盖的实例。提醒可能发生在会议前一天，详见[14-D 实例发现](14-d-calendar-reminders.md#reschedule)。一次会议从 15:00 推迟到 16:00，按系列和稳定实例标识重算。不能用标题或变化后的开始时间推断同一实例。无法可靠关联时先补查或交由用户确认。
 
 **先验证能否识别本次会议。** Apple 的[本地日历项标识](https://developer.apple.com/documentation/eventkit/ekcalendaritem/calendaritemidentifier)可能在全量同步后丢失，同一重复系列的不同实例可能共用[外部标识](https://developer.apple.com/documentation/eventkit/ekcalendaritem/calendaritemexternalidentifier)。适配器须验证来源、日历、系列与原始发生位置的关联。换日历、单次例外或全量同步后无法确认时，先冻结受影响的旧提醒再对照原窗口和新窗口。无法提供稳定关联的来源只开放窗口概览。
 
@@ -457,9 +476,9 @@ flowchart TD
     B -->|无法确认| C["阻止旧结论派发，补查受影响窗口"]
     B -->|本次已取消| D["关闭本次未发提醒"]
     B -->|本次改到 16:00| E["原子关闭 14:30 未发资格，登记 15:30"]
-    E --> F{"旧提醒已发送或发送结果未知？"}
-    F -->|否| G["按新修订、补跑期限和当前权限裁决"]
-    F -->|是| H["核对旧收据，按独立约定决定是否另发变更通知"]
+    E --> F{"旧提醒是否可能已发？"}
+    F -->|旧发送者已封闭且证实未发| G["按新修订、补跑期限和当前权限裁决"]
+    F -->|已发或未知| H["只查原收据，另订的变更通知单独裁决"]
     D --> I["下周实例保持原规则"]
     G --> I
     H --> I
@@ -590,15 +609,16 @@ sequenceDiagram
     U->>B: 确认账号、文档、只看 @机器人、期限和仅本人 App 提醒
     B->>M: 提交计划和业务委托引用
     M->>M: 记录待启用 Watch、规则修订和订阅意图
-    M->>C: 校验指定安装、绑定、资源和观察资格
+    M->>C: 校验指定安装、绑定、资源和观察资格，登记原关联
     opt 确需远端核实或订阅
-        C->>M: 按原订阅意图取许可并复查
+        C->>M: 按原订阅意图取许可，记可能已发后复查
         C->>F: 获准后按安装和资源范围办理
     end
     C->>C: 建立或引用物理订阅，持久接收事件
     C-->>M: 返回订阅收据、可证明的起点与补查能力
     alt 满足用户要求的覆盖程度
-        M->>M: 重核委托，登记匹配边界和待补查范围
+        M->>M: 重核委托，登记匹配边界、实时资格和待复查范围
+        M->>M: 复查按旧名单处理过的本地信号，保留来源缺口
         M-->>U: 经业务后端展示已生效规则和覆盖起点
     else 缺权限或无法证明要求的覆盖
         M-->>U: 标为待授权或待核对，说明缺口
@@ -627,7 +647,8 @@ sequenceDiagram
     M->>M: 持久收件和待匹配记录
     M-->>C: 经 Router 确认原事件已接管
     loop 逐个合格 Watch
-        M->>M: 核生效边界、计划、文档和该用户委托
+        M->>C: 核原信号当前仍有效
+        M->>M: 通过后核生效边界、计划、文档和该用户委托
         M->>C: 核当前用户文档可见性和本次评论提及对象
         C-->>M: 返回核验状态、来源修订及获准引用
         alt 确为 @本机器人且符合规则
@@ -646,8 +667,8 @@ sequenceDiagram
 ```
 
 - **先收件再计算。** 按[飞书长连接说明](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-)，同一应用多客户端接收采用集群分发，一次推送只到其中一个客户端。各副本必须共享持久收件和去重状态。SDK 处理函数在 3 秒窗口内只校验来源、固定映射并可靠收件。失败时按 SDK 失败语义处理。重投有上限，另监控掉线和缺口。[飞书事件重投规则](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide)
-- **去重分三层。** Connector 按受信安装、事件类型及 `event_id` 去重。Manager 按平台租户、登记生产者与事件键收件。相同键不同摘要进入待核。每个 Watch 按主体、规则修订和评论实例独立评估，投递再按租户、空间、主体、受众、评论或回复实例、提醒目的和必要的承诺标识去重。一次来源收件允许多位合格订阅者分别处理。
-- **乱序与断线。** 用可核验的来源位置判断订阅生效与补查区间。重连后按授权范围补齐缺口。来源能重放原始事件时，实时与补查共用事件键。只有当前评论列表时仅可核对现状，不能据此补造原事件标识。用户要求「每条都提醒」而来源无法证明连续覆盖时，不能把该规则显示为完整生效。[设计 13 事件与补查](13-persistent-agent-platform.md#reactive-loop)
+- **分四层去重。** Connector 按受信应用、安装及代次、事件类型和 `event_id` 去重。Manager 按平台租户、登记生产者与事件键收件。每个 Watch 按主体、规则修订和评论实例独立评估。投递再按租户、空间、主体、受众、评论或回复实例、提醒目的和必要的承诺标识去重。若[同键异摘要](14-e-feishu-watch.md#event-conflict)，已接管的信号也要阻断后续消费。
+- **乱序与断线。** 用可核验的来源位置判断订阅生效与补查区间。[激活时重查本地已收信号](14-e-feishu-watch.md#watch-activation)不能证明外部连续覆盖。来源能重放原始事件时，实时与补查共用事件键。只有当前评论列表时仅可核对现状，不能据此补造原事件标识。用户要求「每条都提醒」而来源无法证明连续覆盖时，不能把该规则显示为完整生效。[设计 13 事件与补查](13-persistent-agent-platform.md#reactive-loop)
 - **通知成本。** 只需提示有新提及时，按确定性规则交付，无需模型。无法证明当前来源可用时，禁止用旧正文生成摘要或通知。发送到飞书群是另一项外部写操作，示例未授权。
 
 <a id="subscription-recovery"></a>
@@ -687,7 +708,8 @@ sequenceDiagram
 | --- | --- | --- |
 | 身份与路由 | [租户身份策略](01-identity-and-auth.md)及 [Router](../../apps/agent-router/src/app.ts#L338) 已支持普通会话身份和 Owner 转发 | 设备与外部账号绑定、主体和受众映射、服务间调用资格、当前委托核验、事件生产者准入 |
 | 普通会话动态工具 | [声明与文本结果](../../packages/protocol/src/session.ts#L98)、[动态工具装配](../../packages/core/src/session/host.ts#L2638)、[内存等待](../../packages/core/src/tools/dynamic.ts#L8)。动态工具默认不强制审批，[开始事件](../../packages/core/src/session/host.ts#L3595)早于[执行门禁](../../packages/core/src/session/host.ts#L3657) | 可信端生成能力子集，Runner 限定账号、范围和实际调用项。复用声明、预算与超时机制，新增审批后的设备派发和领取 |
-| 工具结果 | 原 [tool-results 路由](../../apps/agent-runner/src/app.ts#L1517)未向[提交函数](../../packages/core/src/session/host.ts#L4114)传路径里的 `turnId`，按 Session 与工具调用 ID 匹配。`202` 只表示原接口受理 | 托管设备结果走独立受保护通道。验证旧接口同 ID 不能抢答，失权、换机、重复和跨步骤回包不能造成错误消费 |
+| 动态工具准入 | [同名换声明和插话](../research/31-dynamic-tool-declaration-authority.md)可沿用旧许可或旧工具集。[审批中断](../research/30-approval-wait-lifecycle.md)后也可能留下许可 | 普通入口按[设计 15 的启动与领取](15-tool-execution-consistency.md#declarations)校验协议、执行方和声明。旧许可、普通审批或订阅资格均不能授权 Connector 或设备。独立核[旧审批端](../research/31-dynamic-tool-declaration-authority.md#approval-version)和执行端的版本与资格，取消生效后停止新领取 |
+| 工具结果 | 原 [tool-results 路由](../../apps/agent-runner/src/app.ts#L1517)未向[提交函数](../../packages/core/src/session/host.ts#L4114)传路径里的 `turnId`，按 Session 与工具调用 ID 匹配。[进程内普通与子任务路由](../research/20-dynamic-tool-late-results.md#runner-probe)均可误收旧结果 | [设计 15](15-tool-execution-consistency.md#integration)统一实际调用项。托管设备结果仍走独立受保护通道。验证旧接口同 ID 不能抢答，失权、换机、重复和跨步骤回包不能造成错误消费 |
 | 受管 MCP 授权 | [发起、状态和断开](../../apps/agent-runner/src/mcp-registry-routes.ts#L126)、[注册与用户授权](../../packages/store/src/mcp-registry.ts#L208)、[重新授权](../../packages/store/src/mcp-registry.ts#L553)。注册配置可以共享，同一注册下按实际租户与用户维护当前授权 | 同一用户的多个外部账号需独立注册隔离或按 Connector 绑定区分。协议兼容、账号识别、重授权迁移、[本地断开](../../packages/core/src/mcp/registered.ts#L333)后的厂商撤销另验 |
 | MCP 工具执行 | [按 Agent 挂载](../../packages/protocol/src/agent.ts#L39)、[预检](../../packages/core/src/session/host.ts#L650)、[强制审批与授权复核](../../packages/core/src/mcp/registered.ts#L277)、[OAuth 发现](../../packages/core/src/mcp/registered.ts#L516)。挂载不可用可能阻断预检 | 产品目录与本次工具集分离。避免把所有可选项永久挂在每个 Agent 上。核飞书具体资源、用户授权、工具参数与结果是否兼容 |
 | 出站与入站 | [HTTP 出站](../../packages/core/src/mcp/http.ts#L288)、[网络限制](../../packages/core/src/mcp/network.ts#L64)、[MCP 协议范围](../../packages/core/src/mcp/pool.ts#L153)及[出站 Hook](08-tool-hooks.md)各有边界 | 新建可信私有适配器、设备通道、飞书事件接收和逐跳持久转发。出站通知、MCP progress 和 SSE 观察均不能承担可靠入站收件 |
@@ -705,6 +727,21 @@ sequenceDiagram
 | 新增托管工具适配器 | 在 Runner 显式接入获准目录、主体、绑定代次、参数、审批、取消和未知结果处理。Connector 按原调用键执行及核对 | [工具种类](../../packages/protocol/src/item.ts#L67)和[会话审批恢复](../../packages/core/src/session/host.ts#L3802)有现行约束。把新工具声明成 `dynamic` 不会自动获得 MCP 的保护。新增协议类型及 SDK 兼容性另审 |
 
 **为什么不只迁移 OAuth。** 当前刷新先取得[唯一刷新资格](../../packages/core/src/mcp/registered.ts#L375)，连接池按主体、注册、授权代次和令牌修订复核。正常刷新改变令牌修订，审批依据不随之变化。撤权、换版或重新授权会使旧资格失效。[连接池身份](../../packages/core/src/mcp/registered.ts#L401)与[密文归属](../../packages/store/src/mcp-registry.ts#L300)都依赖这组状态。拆出单个写入环节容易造成双刷新或使用旧连接。首期保留整条直连路径。
+
+<a id="background-decisions"></a>
+
+### 7.3 三条后台路径如何使用同一套判断（规划）
+
+Manager 复用[事件分流](13-persistent-agent-platform.md#wake-routing)和[近期交付核对](13-persistent-agent-platform.md#recent-deliveries)，Connector 提供各自可证明的来源事实。先确定这次工作是否仍然成立，再决定是否需要发送。信息不足和已经履约分别记录。
+
+| 到达的信号 | 决定前要核实什么 | 对照用例 |
+| --- | --- | --- |
+| [14-D 日历](14-d-calendar-reminders.md#reschedule)到期与设备变更同时到达 | 会议实例、修订及本次例外。仅授权忙闲时不具备会议身份 | 同一实例改期后旧提醒不发。早报已列出忙碌时段，另订且有实例证据的会前提醒仍按约执行 |
+| [14-E 飞书](14-e-feishu-watch.md#trigger)重投或重新连接 | 原安装、观察生效位置、本人当前权限和具体新增评论或回复 | 同一条已核实提及不重复提醒。另一条独立回复另核。断线缺口保留，不能按“未提及”静默结案 |
+| [14-F 早报](14-f-combined-briefing.md#delivery)入箱待核时又收到一份更新快照 | 两路资格、候选依赖和本期履约位置。先按原投递键核对 | 新快照不能单独触发第二份早报。核实原收据后，确需更正时才走约定的更正流程。撤权时先阻断旧内容披露 |
+
+这些判断可以按规则完成。入模摘要按[受管输入](13-persistent-agent-platform.md#run-context)另验。飞书评论、日历标题和待办内容都不能充当用户答复或修改长期指令。
+
 
 <a id="roadmap"></a>
 
@@ -731,14 +768,18 @@ sequenceDiagram
 
 ### 8.2 分阶段建设
 
+下表列出各项能力的依赖与验收证据，供开发时按需查阅。涉及普通 Runtime 的工具调用、审批或历史恢复时，按[复用边界](#reuse)核对相应条件。设备领取与回传、来源授权和业务收据仍由各自路径独立验收。
+
 | 待办 | 建议主责与前置 | 最小验收证据 |
 | --- | --- | --- |
 | [14-A 公共合同](14-a-connector-contracts.md) | 业务授权方、Router、Runner、Connector 先跑通本人、单绑定、单资源的合成读取。Manager 只验后台接口样例 | 按[验收矩阵](14-a-connector-contracts.md#acceptance)核对可选部署、同号与多账号隔离、原入口门禁、仅展示隔离、调用收据、撤权、停服和恢复。真实设备与厂商另验 |
 | [14-B 设备前台](14-b-device-calendar.md) | 依赖 14-A。App、BFF、Connector 和 Runner 验证受限会话、授权后领取和受保护结果 | [分端验收](14-b-device-calendar.md#acceptance)核旧公开回包抢答、同 ID 跨步骤、换机换号、提前 SSE、迟到和 Runner 重启。错误设备执行与错误结果采纳均为零 |
 | [14-C 云端前台](14-c-feishu.md) | 依赖 14-A，可与 14-B 并行。先验飞书托管账号及单份 docx 首批评论只读，另评估 MCP 兼容性 | [逐项验证](14-c-feishu.md#acceptance)旧回调、重复刷新和失权不能复活连接。未经选择的账号不出站，跨空间历史、摘要、Hook 和旧 SSE 均无正文泄露 |
 | [14-D 日历后台](14-d-calendar-reminders.md) | 依赖 14-B 及 Manager 的 Schedule、必要的 Wait 和交付裁决。先做确定性提醒 | [逐项验收](14-d-calendar-reminders.md#acceptance)同窗跨计划取证、领取实例换代、设备不唤醒、伪造时间、过期快照、暂停跨截止、时区切换和仅本次改期。重复答复至多一次有效唤醒。实例改期和[冲突检测](#calendar-conflict)分别取证 |
-| [14-E 飞书事件](14-e-feishu-watch.md) | 依赖 14-C、机器人独立授权和 Manager 的 Watch、事件匹配、补查与交付。先验明确提及的规则通知 | [逐项验收](14-e-feishu-watch.md#acceptance)触发前订阅、撤权后释放、多副本重投、共享安装中途改映射、退订与重订竞争、单人撤权和断线缺口。旧事件不进入新租户，平台与厂商收据各自可查 |
+| [14-E 飞书事件](14-e-feishu-watch.md) | 依赖 14-C、机器人独立授权和 Manager 的 Watch、事件匹配、补查与交付。先验明确提及的规则通知 | [逐项验收](14-e-feishu-watch.md#acceptance)触发前订阅、激活时复查早到事件、接管后冲突失效、多副本重投、共享安装改映射、退订与重订竞争、单人撤权后释放和断线缺口。旧事件不进入新租户，平台与厂商收据各自可查 |
 | 14-D/E 可选模型摘要 | 各自的规则路径通过后，再接入与 13-B 共用的受管来源合同。独立验证相应来源，不要求两条规则路径同时完成 | 固定无工具入口、读取和入模许可、真实依赖、撤权与清理确认、发布和回读。规则路径验收只证明零模型行为 |
 | [14-F 组合能力](14-f-combined-briefing.md) | 14-D 日历证据、独立的本人待办读取、组合授权和调度通过后，验[跨来源早报](#combined-briefing)。待办读取单列验收，文档评论订阅不构成其前置或凭证 | [逐项验收](14-f-combined-briefing.md#acceptance)单边缺页、修订变化、重放、授权中止和旧摘要隔离。联合入模另验两路各自的受管消费。联合容量、跨域恢复和正式制品另验。外部写入按动作单独开放 |
+
+**需要用户答复时再接入。** 14-D/E/F 的首验保留各自的交付范围。首个需要交互的场景由业务后端与 Manager 实现[卡片答复](14-a-connector-contracts.md#reply-actions)和所需的[单次跟进](13-persistent-agent-platform.md#follow-up-timers)，后续按渠道复用。验收覆盖[跨端答复与到期竞争](13-personal-agent-scenarios.md#reply-races)、[撤销后授权迟到](13-persistent-agent-platform.md#activation-decision)，另验只读渠道不产生答复或新授权。
 
 **每个阶段的启用条件。** 先用合成数据验证。真实来源接入前要签认账号归属、数据能否入模和留存、实际端点和作用域、来源能证明的覆盖、限流、[跨域处置](04-data-lifecycle.md#persistent-scope-reconciliation)与[恢复证据](#cold-recovery)。逐项登记负责方、受测版本、结果和未覆盖范围。恢复演练和相邻租户负例从首次引入对应数据域开始，不能延至 14-F。[设计 13 后续衔接](13-persistent-agent-platform.md#connector-followup) · [进度与未完项](../PROGRESS.md#connector-plan)

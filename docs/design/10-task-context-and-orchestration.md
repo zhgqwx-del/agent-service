@@ -40,6 +40,7 @@ flowchart LR
 | --- | --- |
 | 业务主题 → session | 绑定实际 tenant/user、主题和固定 agent/version；默认同主题续聊，不把一个用户全部任务塞进同一 session。映射版本支持并发 CAS |
 | operation → turn / result | 持久保存请求摘要、输入来源版本、session/turn 和结果身份。相同 operation 异请求拒绝；提交未知保持原身份并只读核对，不能换 key 或新建 session 掩盖 |
+| operation → 前置摘要（[022 v1](../../changes/022-tool-execution-consistency/design.md#intake)，未实现） | [自动压缩可能早于主 Turn 受理](../research/38-auto-compaction-idempotency.md)。即使未生成主 Turn ID，也按原启动操作分别核对摘要派发、结算和水位。当前普通启动键不足以保证此前置过程只执行一次，接入方不能据此盲重送 |
 | session 创建未知 | 当前只能保留 pending 映射并停止盲目重建，尚无按创建operation精确查回的恢复合同；metadata/topic扫描不能证明唯一分配。需设计owner范围内的创建幂等收据及只读核对，不能靠turn幂等弥补；收据过期、删除或请求冲突均不得自动分配替代session |
 | 业务工作项 → 多次执行 | 直连模式下，业务侧保留每轮 session/turn/operation 来源。业务工作项、Runtime 受管 child task 和设计 13 的平台 Task 各有自己的身份。 |
 | 完成 → 当前业务结果 | 先核业务认可的自然终态和所需持久结果齐备（参考集成为`completed/end_turn`），`completed/max_steps`等不当作成功分析；再按来源版本 CAS 判 current/superseded。Runtime 完成和 App 保存成功是不同事实；旧结果只可在权限允许的历史读取中展示，不能冒充最新记录的分析 |
@@ -69,6 +70,12 @@ flowchart LR
 3. 先给完成当前任务所需的有限原文/摘要与来源引用；关联且近期可能使用的资料适量内联，低频或长内容留在授权数据源中按需读取。
 4. 每一跳重新校验可见范围和有效版本，限制总字节/token、读取次数、深度、时间与循环；统一纳入现有工具/turn 预算，不能因“召回”免费扩张。
 5. 预算不足、截断、资料失效或取数不可用时给出明确缺口；需要时向用户补问，不用无来源 summary 猜成事实。
+
+**续作前核实历史身份。** 普通会话的[工具历史和快照](00-architecture.md#tool-result-history-risk)、[动态回包](../research/20-dynamic-tool-late-results.md#runner-probe)及[插话和压缩](../research/21-steer-compaction-boundary.md#host-compaction)均已在进程内复现异常。另见[未压缩时的插话错序](../research/24-steer-consumption-order.md)和[设计 15 恢复方案](15-tool-execution-consistency.md#history)。不能以模型历史里的成功文本代替工具执行回执。规划中的[受管 Run 输入](13-persistent-agent-platform.md#run-context)沿原任务按需取证，调度可见的任务进度和近期交付默认不进模型。连续对话可由 App 关联，不要求跨 Run 沿用历史。
+
+续作时还需确认哪些用户项实际进入过请求。[未消费的 Skill 插话](../research/33-compaction-output-and-skill-snapshots.md#unconsumed-skill)可能通过历史和摘要进入系统前缀。拟在恢复前分开核对[输入消费](15-tool-execution-consistency.md#steering)、快照来源和原动作收据。新建任务或换模型不能自动重做[效果待核的动作](15-tool-execution-consistency.md#effect-guard)。
+
+续作验收同时比较当轮最后一次实际请求和新轮重读。[取消后的插话](../research/24-steer-consumption-order.md#cancel-admission)可能有持久项却未被消费，[即时错误](../research/40-immediate-tool-result-mismatch.md)可能已持久化却与发送正文不同。先核输入消费与规范结果，再按当前权限和预算选内容。[同序号切点](../research/21-steer-compaction-boundary.md#tied-seq-cut)无法由单个水位表达时，改选完整轮次或放弃压缩，不把重复的结果当作两次执行。
 
 短摘要可能省去工具往返，也可能漏掉关键约束；具体 inline 大小与召回策略由任务质量、延迟和 token 实验决定，不复制文章中的固定字符数或团队规模指标作为本项目默认值。
 
@@ -123,7 +130,7 @@ flowchart LR
 | 重启与恢复 | 区分未派发、已结算、已 started unknown；保留原身份和证据。不得把“新 Assignment + 请模型检查”当作未知动作安全重放证明 |
 | 资源与生命周期 | 定义有界 backlog、并发、公平性及跨 turn/Assignment 的任务总执行次数、总费用/期限和超限人工出口；费用 unknown 关闭新准入，不能靠新建 turn 重置任务总预算。新域纳入 inventory/retention/备份恢复；自动消息不无限延长已有根 turn/family deadline |
 
-直连模式可由 App 保存业务事件和任务映射，经现有公共 API 执行。接入持久化平台后，业务侧通过 Outbox 或已登记入口发布源事件，平台侧负责持久收件、调度和任务执行状态。两种接入方式均经过正式鉴权与 SessionHost 写权，使用原操作和派发收据核对实际效果。 [设计 13 的事件与调度](13-persistent-agent-platform.md#triggers)
+直连模式可由 App 保存业务事件和任务映射，经现有公共 API 执行。接入持久化平台后，业务侧通过 Outbox 或已登记入口发布源事件，平台侧负责持久收件、调度和任务执行状态。两种接入方式均需正式鉴权。写入 Session 时由 SessionHost 核写权，纯规则任务可以不创建 Session。实际效果按原操作和派发收据核对。[收件与分流](13-persistent-agent-platform.md#wake-routing) · [一次性跟进与等待](13-persistent-agent-platform.md#follow-up-timers)
 
 长期预算是立项前置：现有受管family以根turn为界，不自动累计后继普通turn。未来稳定且owner-scoped的执行组要覆盖每轮主模型、主turn前摘要及工具准入；child usage只汇集已有账务，不二次计费。它只能额外收紧准入，不能增加工具权限或替代MySQL authority；估价与响应后结算仍不升级成金融级硬预授权。
 
@@ -183,6 +190,8 @@ flowchart LR
 | 原文已收、部分事项待确认、正式记录已保存 | 分别读取 RecordService 的收据、各候选和各正式条目的身份与修订。更正绑定目标记录与期望修订。界面能恢复多个独立回执，单条确认结果只更新对应条目。 |
 | 反馈未请求、排队、完成、失败或待核 | 按原反馈操作读取状态。仅保存本身以及它的自动后继零整理、反馈和模型派发。用户另外启用的长期观察，只能在其目的和数据范围内使用新记录；产品设置应说明这项独立授权，并支持按来源关闭主动使用。 |
 | 观察启用或暂停、通知静音、禁止主动使用某来源 | 三类控制独立回读。暂停观察关闭新的适用唤醒，静音作用于触达。来源停用影响适用的主动统计、样本阈值和生成，显式历史查询仍需独立授权。来源策略已登记与各关口已应用分别呈现，无法核实的应用状态显示待确认。只有已授权的渠道回执支持的状态才显示为已送达。已读需要独立证据。 [来源用途](13-persistent-agent-platform.md#record-personalization) |
+| 问题待答、改约已生效、最终答复待核或已处理 | 本人从[当前卡片](14-a-connector-contracts.md#reply-actions)选择具体问题。展示对象、截止及改约后的时间与时区。两项待答时单独一句“好”不选中任何一项。丢回包按独立答复键查询，原条目已变更时重读当前可用动作。聊天回显和通知已读都不能代替答复决定。 |
+| 已确认待授权、已启用、授权失败或已撤销 | [原答复与激活操作](13-persistent-agent-platform.md#activation-decision)分别查证。显示已确认的范围、缺少的授权、有效期和撤销入口。只有计划及必要的订阅起点已生效时才显示正在观察。另一端的旧答复不能改写已生效决定。 |
 
 若产品允许在设备保留离线重投正文，需先明确账号绑定、受保护存储、保留期限及退出清理。换设备读取有当前权限的服务端记录与待确认项。未同步的草稿按设备保留。换账号、退出或切换授权视图时，收回既有读取并隔离本地副本，迟到 GET 或 SSE 回调不进入新视图。验收覆盖连续两条短记录、第一条回包丢失或澄清迟到、第二条草稿仍在、同文两次独立记录、切换账号后无旧回执正文泄露。 [记录产品验收](13-persistent-agent-platform.md#record-intake-acceptance)
 

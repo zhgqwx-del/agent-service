@@ -30,7 +30,9 @@ pre 按顺序运行，首个 deny、授权/验证错误、超时或取消即不�
 
 post 只针对确实有 started 标记、工具身份匹配且 canonical tool-result 已 COMMIT 的调用，不观察未知/被阻止工具的合成结果。传入的 `isError` 来自最终实际保存/交给 engine 的 canonical 结果，包含序列化或 Blob 存储失败后的固定错误，而不是原始工具输出。
 
-同 turn 的兼容回调以实际 write-ahead call item.id、toolCallId 和 name/isError/JSON-safe payload 身份登记一个 promise，登记发生在异步工作开始前；同一次调用的相同结果复用它，不重复 COMMIT 或发 post，不同身份拒绝。后续 step 即使复用外部 toolCallId，也有独立 durable call item，必须另行提交结果与观察，不吞掉已执行调用或账务。原结果 JSON round-trip、字节上限、Blob 卸载及 canonical engine transcript 语义保留，不把 storage marker 当作结果正文。
+[启用适用的 Hook、租户观察服务或 lifecycle 策略时](../../packages/core/src/session/host.ts#L3316)，Host 在同一 Turn 内按当前查得的调用项 ID 和 toolCallId 登记一个 promise，并校验 name/isError/JSON-safe payload。登记发生在异步工作开始前。同一次调用的相同兼容回调复用它，不重复 COMMIT 或发 post，不同身份拒绝。后续 step 即使复用外部 toolCallId，也有独立 durable call item，必须另行提交结果与观察，不吞掉已执行调用或账务。原结果 JSON round-trip、字节上限、Blob 卸载及 canonical engine transcript 语义保留，不把 storage marker 当作结果正文。
+
+**重号的已知例外。** [跨步骤用例](../../packages/core/test/host-hooks.test.ts#L226)验证独立写入与观察。[研究 22](../research/22-same-step-tool-call-identity.md)在进程内复现了同一批重号时调用归属出错。拒绝与授权参数错配的证据限于逐次改写参数的合成 Hook，未证明生产策略可被绕过。后续按[设计 15](15-tool-execution-consistency.md#call-identity)核对调用身份，并独立验[历史投影](../research/19-tool-result-history-mismatch.md)。
 
 post callback 的错误是 observer fail-open，不改写已经保存的工具结果；后续本地 observer 可继续，但 phase 已取消/耗尽后不再发新 I/O。只有 callback 调用位于 fail-open catch 内，store/report COMMIT 错误及后继 owner/fence 检查不被吞掉；它们仍能停止失权 writer 或下一模型步骤。
 
@@ -50,7 +52,9 @@ refs {tenant,user,session,turn,toolCall},
 tool {name,kind,readOnly}, isError, requestSha256, macSha256
 ```
 
-invocationId 是每次随机的 16-byte hex；refs 为 key 和 kind/domain 分离的 opaque HMAC，绑定真实 owner/session/turn/call，不发送原始身份。pre 的 isError 必须 null，post 必须 boolean。tool kind 只可为 builtin/mcp/dynamic/skill；session/turn/call 文本有界，toolCallId 最多 256 字节。没有 args、结果正文、headers、key 或 URL 字段；opaque refs 仍可在同 key 范围内关联，不能称为完全不可关联。
+invocationId 是每次随机的 16-byte hex；refs 为 key 和 kind/domain 分离的 opaque HMAC，绑定真实主体、会话、Turn 与外部调用 ID，不发送原始身份。pre 的 isError 必须 null，post 必须 boolean。tool kind 只可为 builtin/mcp/dynamic/skill；session/turn/call 文本有界，toolCallId 最多 256 字节。没有 args、结果正文、headers、key 或 URL 字段；opaque refs 仍可在同 key 范围内关联，不能称为完全不可关联。
+
+**关联限制。** [Operator v1 的引用](../../packages/core/src/hooks/service.ts#L298)没有纳入 step 或服务端调用项。同一 Turn 跨步重用外部号时，`refs.toolCall` 可以相同，随机投递号仍各自独立。不能据此推断审批或结果已串用。升级拟按[设计 15 §6.3](15-tool-execution-consistency.md#observers)版控调用引用，保持 v1 原签名和披露范围。
 
 固定字段顺序的 payload 以独立 request-digest domain 求 SHA-256，再对 payload 加 requestSha256 的闭合对象用 request-MAC domain 求 HMAC-SHA256；domain 与 JSON 之间包含 NUL。响应为闭合 `agent-service-tool-hook-response-v1`：
 
@@ -110,6 +114,10 @@ HOOKS_ALLOW_LOOPBACK_FOR_TESTS=0
 `prompt`的精确定义是`current_turn_user_text_v1`：当前turn截至调用水位已经提交的原始`UserMessage.content`文本，包括该水位前已提交的steer；排除skill/mention展开、system/developer/reasoning、历史/compaction、附件/图片/Blob及后来steer。Store绑定真实owner、session/turn、durable call item、seq/partIndex与摘要，post-only也在started时固定快照。它不证明模型实际消费了哪些文本：当前engine没有steer source-ID消费ACK，不能用step/seq/contextEpoch代替消费因果。参数来自真实已持久化tool call；结果来自JSON-round-trip、大小限制与Blob处理后的canonical输出，不是原始返回对象或storage marker。
 
 pre意图先持久化再HTTP；post意图与canonical result/blob bindings处于同一次fenced Memory原子发布/MySQL事务，禁止先写结果再补意图的崩溃空窗。身份绑定实际call item.id与phase，跨step复用model toolCallId仍是不同调用。工具执行途中update/disable/delete policy只阻止后续不再获准的披露/派发，不阻止canonical结果保存；legacy/启用前已started且无快照的调用不补造新观察覆盖。预算超限使用显式不可发送状态，不制造零摘要或密文fallback；真实source、DB、owner/fence及GCM错误不得吞作observer网络失败。
+
+**结果关联仍有限制。** [Store](../../packages/store/src/tenant-webhook-state.ts#L17) 和 [0063 触发器](../../packages/store/migrations/0063_tenant_webhooks.sql#L117)按会话、Turn、外部 ID、名称和可用步骤选最新候选。同一步重号时，事务原子性本身不能证明选对了调用。后续核对[设计 15 的存储约束](15-tool-execution-consistency.md#storage)，不据此推断已有错误外发。
+
+**待验边界。** [租户观察的调用关联](../../packages/core/src/hooks/registered.ts#L228)使用实际调用项，但[持久化校验](../../packages/store/src/tenant-webhook-state.ts#L56)对外部 ID 限 128 UTF-8 字节，与 Operator 和部分事件不同。按[AC-15-20](15-tool-execution-consistency.md#additional-acceptance)核多字节边界与开关组合。另按[参数对照](../research/29-tool-argument-normalization.md)核申请、执行和观察获准披露的最终值。原 prompt 仍按接收水位定义，不能充当模型消费证明。[即时错误](../research/40-immediate-tool-result-mismatch.md)还须对照 Hook 开关，按同一调用核规范结果、错误位和对外披露范围。不能因未执行的合成错误追加实际工具执行证明，也不以投递成功证明 Pi 已替换原文。
 
 每个意图最多一次有durable witness的有界尝试：`prepared→sending`先CAS，HTTP丢响应、发送后崩溃或到期保持`outcome_unknown`，不自动重投、不重执行工具。过期prepared收为`failed_not_dispatched`；startup有界分页只收敛本地状态，不做HTTP。晚ACK不能升级已封存unknown；合法finish只按精确claim/请求身份收口。管理员delivery列表仅返回ID/digest、phase、状态与时间，不返回payload、owner、密文、claim token或key。它不是可靠重试outbox、exactly-once远端执行或远端回滚证明。
 

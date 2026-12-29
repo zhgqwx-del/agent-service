@@ -26,6 +26,8 @@
 
 受管 child 的普通 start/steer/approval/result/interrupt/archive/delete 等写入口拒绝；只读内容仍按原 owner 校验。控制请求必须同时匹配 actual owner、root/task/child、当前 root turn 和根 fence，不能只验证一个可猜的 task ID。
 
+**动态工具回包的已知例外。** [子任务入口](../../packages/core/src/session/host.ts#L1028)核对当前任务和动态调用状态后，仍用子会话与外部 ID 查找等待。[研究 20](../research/20-dynamic-tool-late-results.md)用真实 task 和进程内路由复现了同一子 Turn 跨步骤重号时旧回包获 200、新回包获 404。未证明可跨任务或主体提交。[等待项清理](../research/26-dynamic-tool-wait-lifecycle.md)与[同一步内重号](../research/22-same-step-tool-call-identity.md)需分开验收。后续按[设计 15](15-tool-execution-consistency.md#call-identity)核对每次调用，保留根寻址与权限检查。
+
 ## 3. 原子委托与存储锁序
 
 根 turn 注册受管执行控制与原始 `turn/started` 在同一业务事务中。创建 task 时必须核对已经持久化、确实 started 的父 `task` 调用；以实际 call item ID 去重，跨 step 重用模型 toolCallId 不能合并成一次任务。
@@ -53,6 +55,12 @@ family 共享 depth、同时在途数、task 总数、provider step、tool-call�
 
 每次真实 provider/tool 派发先领取唯一持久准入；每个真实 provider step 的 usage 与原业务 COMMIT、子账单事实和 family 非计费投影原子结算。child 的真实 ledger/billing 只写一次；不能把 child usage 再作为父 provider step 插入第二份账单。父 session/turn 的自身 usage 语义保持，family 汇总单独命名，不伪装成父模型请求。
 
+**工具预算的已知例外。** [研究 27](../research/27-subagent-tool-budget.md)在 Memory 中复现了子工具审批明确拒绝、未开始且有拒绝结果，预留在子任务结束时仍记为 `outcome_unknown`。这与外部 ID 重号无关，未证明额外计费。[设计 15 的结算方案](15-tool-execution-consistency.md#settlement)要求区分未准入、已预留但可证明未派发、已开始而效果未知，保留已消耗的限额。[两种 Store 的验收](15-tool-execution-consistency.md#acceptance)待完成。
+
+**模型预留的已知例外。** [研究 39](../research/39-subagent-provider-reservation.md)在内存中复现了成员的 `provider_step` 已准入、最终集群授权拒绝、未进入传输，整组却因成本未知关闭。保留发送前的权限重核。按[原派发证据](15-tool-execution-consistency.md#model-dispatch)在封存前结清可证未发的预留，保留步骤次数，不写供应商用量或计费事实。现有[模型结算校验](../../packages/store/src/subagent-state.ts#L114)要求真实用量，[D4](../../changes/022-tool-execution-consistency/design.md#storage)已选定从 `admitted` 转入独立的 `not_dispatched` 终态，`usageId` 与 `usage` 均为空。P0-1 通过后继迁移同步约束和触发器，并联验双 Store、根首步和子模型末次准入失败。无可信未发证据仍保留未知。
+
+**审批接管的已知例外。** [研究 34](../research/34-subagent-approval-takeover.md)中，根租约到期并由另一 Host 接管，子 Turn 已中断，申请项已失败，审批行仍可为 `pending`。拒绝决定已提交时，预算也可在[封存](../../packages/store/src/subagent-state.ts#L370)时被置为未知。后文的整树取消与修复要求在这些窗口仍待落实。按[设计 15 §6.1](15-tool-execution-consistency.md#takeover)，明确未派发与拒绝决定一起结算，换主先复核原决定再封存剩余预留。根与各级子审批均须有唯一终态及对应事件。已开始且缺证的预留仍保留未知，父调用不得以新任务号[重做未决动作](15-tool-execution-consistency.md#effect-guard)。真实 MySQL、嵌套与重复接管按 AC-15-18、19 验证。
+
 成本沿用现有“响应后核算并停止后续准入”的内核语义，而不是未经证明的硬金融预授权。达到阈值或成本未知后关闭新的模型/工具准入；有限并发中已经派发的请求仍须记录实际 usage，因此可能有有界在途超支。unknown reservation 不退款、不解释成零费用。若以后提供最坏成本硬预留，需要独立可信价格与输入计量合同，不能靠估算自称已经实现。
 
 ## 5. 生命周期、取消与恢复
@@ -60,6 +68,8 @@ family 共享 depth、同时在途数、task 总数、provider step、tool-call�
 `SubagentStart` 只关联真实 child 首 turn 已提交事实，`SubagentStop` 只关联其真实终态；普通 parentSessionId 或手工发一个事件不构成 producer。child `SessionStart` 观察使用根 authority，不获取独立 child lease。
 
 根 Interrupt、T1/fence、硬期限和关服先关闭全树准入、取消待决审批并 abort 底层实际操作，再等待 child/provider/MCP/webhook 与不可取消授权读取真正 settle。不能用 Promise race 假称排空，不能在子 I/O 仍在运行时释放根 runtime/lease。
+
+**待验证的关闭范围。** [研究 37](../research/37-approval-cancel-steer-race.md)在普通 Turn 上观察到取消后仍能插话。根、子审批须分别核对 `cancel` 的实际中断范围，决定生效时同步关闭该范围的新准入。单次 `decline` 不扩展为整树取消。[旧端答复](../research/31-dynamic-tool-declaration-authority.md#approval-version)在提交前核授权范围，收据保持最小披露。另按[升级前已终止的子 Turn](../research/34-subagent-approval-takeover.md#legacy-pending)单独清点历史待办，失效申请不可操作，保留原决定。AC-15-13、14、18 补嵌套、并行分支、冷启动和重复接管，未从普通会话推定子任务已通过。
 
 SIGKILL 后不自动重新 spawn 已 started 的任务。恢复逐条区分未派发、已完成和 `outcome_unknown`，保留真实 child 内容、已提交账单及未知 reservation；未知副作用不得自动重试。已由更高根 fence 接管后，旧 root/child 即使收到迟到 allow、结果或 ACK，也不能再提交业务结果或恢复授权。
 

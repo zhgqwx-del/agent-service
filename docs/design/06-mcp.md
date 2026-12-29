@@ -56,6 +56,10 @@ HTTP agent的固定server id与受管 `mcpRegistrations:[{scope,name}]` 属于�
 
 派发前同一write-ahead COMMIT暂停可复用scope；只有成功结果与恢复scope同COMMIT后才可再用。错误、序列化失败、断流、崩溃或失权不恢复许可，下次须重新审批；这不是远端exactly-once。
 
+**待核边界。** [研究 22](../research/22-same-step-tool-call-identity.md)用合成工具复现了同批重号的归属错误，未验证真实 MCP 授权串用。现有 MCP 工具[要求串行执行](../../packages/core/src/mcp/service.ts#L103)，仍须保证写前调用项可唯一识别。按[设计 15](15-tool-execution-consistency.md#execution)核对批准、进度、未知结果和原 scope 恢复，其他调用的成功不能恢复本项许可。
+
+**目录失效的验证范围。** 上述目录变化失效是要求。[工具快照](../../packages/core/src/mcp/wire.ts#L123)对服务器与单项定义计算身份，[静态工具](../../packages/core/src/mcp/service.ts#L103)和[受管工具](../../packages/core/src/mcp/registered.ts#L279)派发时复核目标及各自授权。单项身份相同不能证明整个授权目录不变。按[AC-15-20](15-tool-execution-consistency.md#additional-acceptance)分别换目标 A、仅换同目录 B、换配置或授权代次，并保留不变对照。另核[派发后的错误](../../packages/core/src/mcp/service.ts#L117)，不能凭 `isError` 恢复许可或断言外部未实施。拟按[未决动作核对](../research/20-dynamic-tool-late-results.md#operation-retention)补测普通收据到期、Session 更换和重启。无法确认原动作时暂停关联自动派发，不能从 MCP 同名同参推断不同用户意图。
+
 ## 7. 预算、取消与持久化
 
 发现/调用、连接/header、整操作、POST/SSE/JSON字节/frame/深度、进度频率、分页/并发/队列均有界，progress不续命。取turn/agent/operator更严格值；readOnlyHint不证明并发安全。

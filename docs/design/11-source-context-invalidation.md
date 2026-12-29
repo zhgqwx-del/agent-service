@@ -219,6 +219,10 @@ H5 在 view 改变或失效确认后清除旧 items、streamItems、turn 正文�
 
 摘要可能早于 ActiveTurn 和 turn-start。前置处理因此需要独立 operation/dispatch 记录；即使主 turn 从未 accepted，也能沿原操作查回摘要派发与费用。付费摘要成功后才发现来源失效，应唯一结清其 usage，废弃结果，不写成功 compaction item 或推进当前水位。不得把异常优化失败回退路径变成失效内容再次注入。
 
+普通 Runtime 的[派发与用量反例](../research/32-model-dispatch-accounting.md)和[摘要输出反例](../research/33-compaction-output-and-skill-snapshots.md#summary-output)不依赖来源更新。拟与[设计 15 的摘要结算](15-tool-execution-consistency.md#summary-settlement)共用前置操作、派发和唯一结算记录。来源会话在这些记录上额外绑定原代次与有效性检查，不引入第二套账务。普通工具修复不能替代来源失效验收。
+
+[研究 38](../research/38-auto-compaction-idempotency.md#replay)确认普通启动键未覆盖自动压缩失败。来源模式按 §4.1 的稳定操作先查原请求，首次登记时分别固定调用方意图和服务端选定的摘要范围、水位、来源代次与预算。原键重查不能用更新后的 head 或历史范围重建首次请求，也不允许改绑新代。仍须验证查证权限，来源已失效时只按当前权限返回安全状态与结算事实，不返回旧正文。来源模式要求的显式前置身份继续适用，[D3](../../changes/022-tool-execution-consistency/design.md#intake) 对普通无键启动采取跳过摘要并重核预算的策略，不扩展到来源会话，也不放宽来源会话过期后仅查证的限制。
+
 主模型迟到成功也保留原 generation 和 dispatch 的结算身份；首包优先不接纳迟到正文为新的 item/event，只记录必要的受限结算事实。失效前已提交的正文按旧代保留。若调试/审计确需保存额外迟到正文，必须另走明确的旧代隔离存储与生命周期合同，不能混入新代 SSE。
 
 ### 6.3 崩溃与未知
@@ -277,6 +281,7 @@ businessVersion 是不透明且有界的标识；sourceRevision、generation 和
 | 撤权/删除/regrant 相同正文 | 旧代永久失效；缺失 head、旧 revision、同标签异摘要不被当成有效或无依赖 |
 | 来源控制并发与响应丢失 | CAS 一胜、异请求冲突；原 operation 精确查回；不能丢收据后自动注册或修改 owner |
 | 摘要/主模型/fallback 在途 | 派发准入检查时 head 已失效则拒绝；准入后来源 COMMIT 与 fetch 的交错按在途处理；迟到成功只唯一结算，不采纳正文或水位，不自动重派 |
+| 自动摘要失败后主 Turn 未受理 | 联验设计 15 的 AC-15-15、16。原键并发提交、断线、换主、收据过期及来源变更后重查，均不能凭空缺的主 Turn 重发摘要。分别核原派发次数、用量、主请求数和水位，旧代正文不可重读 |
 | 普通来源模式 agent | 无 extensions、hooks、tools、delegation 时仍执行全部门禁；首包拒绝不支持的组合和 steer |
 | 三层队列与终态 drain | producer、Host、writer 各队列中未交付旧内容被丢弃；normal close 后仍可 force-upgrade；permit 等真实 cleanup 才释放 |
 | 权威检查与交付交错 | 强制安排检查、失效 COMMIT、handoff 的竞态，断言准入/在途分类与迟到边界；不写“ACK 后零旧字节”的错误 oracle |

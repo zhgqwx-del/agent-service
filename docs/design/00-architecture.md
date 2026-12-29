@@ -65,6 +65,9 @@
 
 [13-A 交接时序](../../changes/021-persistent-agent-handoff/design.md)已纳入[冻结的本机试验规格](../../changes/021-persistent-agent-handoff/change.md#freeze-review)，尚未实施。Manager 裁决首次受理、停止和单次派发许可，Runner 独立登记执行并保持当前写权。两侧可共用 MySQL 实例，分 schema、账号与连接池。规划中的控制入口在 Runner 全停时保留限额内查询与停止能力，受管 Session 隔离普通读写和镜像。下面的现行双角色图及启动合同保持不变。
 
+**持续运行的目标路径（规划）。** 用户离线期间由 Manager 保存承诺、等待和交付进度。到期或收到事件后先核授权与规则，需要语义分析才分配短执行。用户答复携带原问题关联，恢复业务工作时重新核权。[后台流程图与实现对照](../research/18-always-on-agents.md) · [事件分流](13-persistent-agent-platform.md#wake-routing) · [卡片答复](14-a-connector-contracts.md#reply-actions)
+
+
 来源绑定首包的候选范围与详细合同见[11 来源绑定与上下文失效（规划）](11-source-context-invalidation.md#scope)。它沿用上述服务职责；推荐仅面向新opt-in会话，普通会话保持当前合同，不据设计提案升级现有环境。
 
 
@@ -282,7 +285,7 @@ Redis的bus/热重放/缓存、Gateway及其它独立协调和配额域仍按各
 | router重启/SSE断开 | 客户端按持久seq重连，turn继续；临时delta/progress不补发 |
 | runner在turn中崩溃 | 下一写请求取得lease和新fence后做orphan repair；保留已提交事实，旧turn终结为interrupted，工具分NOT_STARTED/OUTCOME_UNKNOWN；不恢复原模型栈、不盲目重放已派发动作 |
 | runner发布/缩容 | drain停止新turn，在grace内等待现有turn完成，到期后取消并有界等待结算；没有持久暂停在step边界再跨runner续跑的协议 |
-| 审批等待时runner重启 | approval行持久化，但等待栈不持久化；新owner修复旧turn时将其pending审批过期/取消，标记`system:owner_lost`；续聊开启新turn |
+| 审批等待时 runner 重启 | 审批行持久化，等待回调依赖进程。新 Owner 修复原根 Turn 时将其待决审批过期并标记 `system:owner_lost`，续聊开启新 Turn。[子审批可能仍待决](../research/34-subagent-approval-takeover.md)，不能据根审批状态判断整树已关闭 |
 | 调用resume | 返回session/近期turn/pending审批标识的快照，不恢复原执行，不因读快照自动接管 |
 | 显式interrupt | 发起abort及审批取消，有界等待后可能返回仍在结算的turn；不证明厂商或工具副作用回滚 |
 | Redis中断/丢失/回退 | 不改变0066 MySQL live authority；事件提示/缓存及独立配额域可降级或拒绝，持久事件按MySQL补齐。MySQL HA与跨域恢复另验，不把Redis重建等同全域恢复 |
@@ -492,8 +495,8 @@ App客户端或本地H5展示服务端事实，并可维护独立草稿、临时
 当前流水线由[`host.ts`](../../packages/core/src/session/host.ts)、[`history.ts`](../../packages/core/src/context/history.ts)、[`compact.ts`](../../packages/core/src/context/compact.ts)与[`assemble.ts`](../../packages/core/src/context/assemble.ts)共同实现：
 
 1. 按session的agent version和实际tenant/user解析模型、工具、skills、hooks与有效limits。
-2. 从最近compaction水位后读取最多5000条最新items，形成有限历史；持久历史可以更多，但本次模型不保证看到所有尚未压缩的内容。
-3. 规划预算，按条件做摘要、保留近期步骤，执行有界Blob水合和工具结果prune，再加入当前输入。
+2. 从最近压缩的首条保留序号起读取最新的最多 5,000 条 Item。先选择历史 Skill 输出并按需水合和预留快照预算。持久历史可以更多。
+3. 按原始项规划上下文，按条件生成摘要和保留段。再对当前历史做有界 Blob 水合、投影和结果裁剪，加入当前输入。
 4. 使用固定instructions、服务端解析的skill目录和工具声明形成前缀/epoch；实际模型调用准备边界可以应用固定可信middleware。
 
 | 概念 | 当前状态 | 不应推导的能力 |
@@ -504,6 +507,32 @@ App客户端或本地H5展示服务端事实，并可维护独立草稿、临时
 | 跨session用户记忆/业务检索 | 归属、授权、source/version及修改删除传播合同待定 | 由compaction、metadata、skills或MCP自动形成 |
 
 5000条是当前有界读取行为，不是历史删除。极长短消息历史、summary是否仍在有效窗口、工具配对与上下文缺口表达需另行验证；不据静态上限认定已发生数据丢失。若App记录被复制进item、工具结果或summary，原记录更正/删除不会自动替换这些副本，必须由业务合同明确失效与重建行为。
+
+<a id="tool-result-history-risk"></a>
+
+**普通 Runtime 已知问题。** [研究 19～41](../research/README.md#runtime-tool-findings)以合成输入做进程内对照。下表区分已复现行为与待验边界，尚未核定生产影响范围。[设计 15](15-tool-execution-consistency.md)的[实施规格 022 v1](../../changes/022-tool-execution-consistency/change.md#freeze)已定稿，开发暂缓。以下问题尚未修复。后续复用相关路径仍须核对[接入边界](15-tool-execution-consistency.md#integration)与[验收条件](../PROGRESS.md#tool-history-follow-up)。
+
+| 环节 | 已知行为和限制 |
+| --- | --- |
+| 生成与执行 | [分片合并和出站改名](../research/23-provider-tool-call-identity.md)会改变调用身份。[同批重号](../research/22-same-step-tool-call-identity.md)时，执行过的调用可缺少开始标记。合成逐次改参还复现审批参数与实际参数错配，未证默认配置绕过 |
+| 唯一 ID 下的参数 | [残缺 JSON](../research/28-provider-tool-argument-integrity.md)可经宽松解析后执行。合法 JSON 经 [SDK 规范化](../research/29-tool-argument-normalization.md)后，审批与执行一致，持久项和下一请求却仍用原值 |
+| 审批与声明 | [已中断的审批](../research/30-approval-wait-lifecycle.md)可能留下会话许可。[同名换声明](../research/31-dynamic-tool-declaration-authority.md)可复用裸名称授权。新协议拟从[动态 Turn 启动](15-tool-execution-consistency.md#declarations)核资格 |
+| 动态回包 | [普通及子任务路由](../research/20-dynamic-tool-late-results.md#runner-probe)均可误收同号旧结果。[同批审批与等待](../research/26-dynamic-tool-wait-lifecycle.md)之间存在间隔。仅看开始标记无法判断能否回包 |
+| 结算 | [审计回调冲突](../research/22-same-step-tool-call-identity.md#hook-conflict)可导致提交失败。[子工具明确拒绝](../research/27-subagent-tool-budget.md)后预留仍可能记为未知。均未证实额外计费 |
+| 模型请求与压缩 | [未发请求多出零用量行](../research/32-model-dispatch-accounting.md)，已生成摘要也可漏记用量。[压缩实测](../research/33-compaction-output-and-skill-snapshots.md)发现非空截断仍推进水位、保留段快照重复注入和未消费 Skill 进入摘要 |
+| 历史与快照 | [5,000 项边界](../research/19-tool-result-history-mismatch.md#window-probe)内的孤立结果可掩盖真实未知。[Skill 与外置结果](../research/19-tool-result-history-mismatch.md#skill-blob)可漏快照或误占水合预算 |
+| 插话与摘要 | [不压缩时也能重排插话](../research/24-steer-consumption-order.md)。[自动和显式压缩](../research/21-steer-compaction-boundary.md#host-compaction)可提交拆开调用的水位。[普通模型输入和摘要](../research/25-tool-result-semantics.md)均可能丢失错误状态。业务效果仍须查原收据 |
+
+**实施前复核补充。** 即使调用 ID 唯一，仍需在各自边界取证。
+
+| 位置 | 已观察到的差异 | 计划中的验证 |
+| --- | --- | --- |
+| 传输与适配器 | [请求对象可重复使用](../research/41-provider-request-reuse.md)，[第二个结束原因](../research/35-provider-conflicting-termination.md)可改变是否执行，[用量尾帧](../research/36-provider-usage-frame-integrity.md)可覆盖原值 | 分开核真实传输次数、原始响应归属和可信用量 |
+| 审批与预算 | [取消已返回仍可插话](../research/37-approval-cancel-steer-race.md)，[子模型已预留未派发](../research/39-subagent-provider-reservation.md)仍转未知 | 在最终写入处核关闭版本，在发送前后分别检查预留 |
+| 主 Turn 前后 | [摘要失败后同键重送](../research/38-auto-compaction-idempotency.md)可重派，[即时错误正文](../research/40-immediate-tool-result-mismatch.md)在当轮与新轮不一致 | 主 Turn 创建前即可查原操作，下一步模型只用已提交的规范结果 |
+
+**恢复后能否继续执行。** [换号对照](../research/20-dynamic-tool-late-results.md#effect-retry)只证明第二个调用能再次进入等待。拟将[模型请求](15-tool-execution-consistency.md#model-dispatch)、实际工具调用和[业务动作](15-tool-execution-consistency.md#effect-guard)分开核对。新调用项不能授权重做未决动作，已有回包也不能证明外部动作成功。
+
 
 后续业务检索可参考“有限摘要/关联引用先内联、完整内容授权续读”的方式；来源版本、每跳权限、截断/缺口与更正/撤权/删除后的派生内容失效需先成合同，见[上下文规划](10-task-context-and-orchestration.md#3-有界上下文与可追溯引用)。当前summary没有业务来源依赖；未来Host失效检查须早于受影响历史投影、水合和摘要请求，覆盖派生assistant内容与递归summary，不能最后追加“以新版为准”代替。当前history、Blob、skills与固定memory能力不因此成为跨session记忆系统。
 
@@ -528,11 +557,11 @@ flowchart TB
   I --> B
   B --> Q{"需要摘要？"}
   Q -->|"否"| S["选定summary与保留历史尾部"]
-  Q -->|"是"| M["summariser请求<br/>可能早于主turn-start"]
+  Q -->|"是"| M["选择切点并构造摘要输入<br/>summariser 请求可能早于主 Turn"]
   M --> C["C事务：summary item<br/>watermark + usage/billing"]
   C --> S
   S --> Y["对选定历史做有界Blob水合"]
-  Y --> P["prune工具结果并保持事实配对"]
+  Y --> P["投影并裁剪工具结果<br/>同号调用配对风险见上文"]
   F --> O["主loop的初始上下文基底"]
   P --> O
   I --> O
@@ -550,14 +579,16 @@ flowchart TB
 
 ### 6.4 压缩与崩溃恢复
 
-当前摘要作为业务item与compaction水位、usage在同一fenced commit提交，不能将摘要生成、DB提交和对外结果混为一步。工具call/result按配对与步骤边界处理，水合和持久化大输出有独立资源限制；prune实现见[`context/history.ts`](../../packages/core/src/context/history.ts)，compaction规划见[`context/compact.ts`](../../packages/core/src/context/compact.ts)，不能沿用旧示意的固定20k阈值推断实现。
+当前摘要作为业务 Item 与 compaction 水位、usage 在同一 fenced commit 提交。水合和持久化大输出有独立资源限制。实际阈值取决于上下文预算。原始历史、摘要输入和已提交摘要应分别核对。
 
-write-ahead在实际工具副作用前保存started事实；恢复区分未开始与结果未知。新owner的repair是保留已提交事实并终结旧turn，不自动重放已派发工具或原模型请求；审批恢复见§4.3。真正的跨天挂起、跨重启callback inbox和持久continuation须另立范围，当前dynamic pending仍是进程内Map。
+[压缩规划](../../packages/core/src/context/compact.ts#L91)以用户消息为候选切点。轮内插话也写用户消息，因此目前无法保证每次切分都保留完整的调用和结果。[投影与裁剪](../../packages/core/src/context/history.ts#L93)还受同号结果索引影响。只有切点安全、配对可证且摘要输入能区分成功、失败和未知时，才可依赖这段历史解释工具结果。拟按[消费顺序](15-tool-execution-consistency.md#steering)和[完整轮次切点](15-tool-execution-consistency.md#compaction)恢复，提交前失败与提交后重读失败须分别处理。
+
+write-ahead在实际工具副作用前保存started事实；投影在没有匹配结果时据此区分未开始与结果未知。错误命中同号结果时会跳过该分支。新owner的repair是保留已提交事实并终结旧turn，不自动重放已派发工具或原模型请求；审批恢复见§4.3。真正的跨天挂起、跨重启callback inbox和持久continuation须另立范围，当前dynamic pending仍是进程内Map。
 
 
 ### 6.5 八条生产坑 → 回归测试
 
-Pi/Host的正式契约覆盖tool-result关联、length时工具拒绝、压缩/usage原子提交、取消、write-ahead与失权恢复等具名范围，具体以实现、测试和[正式验收](../PROGRESS.md)为准。NativeEngine尚未交付，不称“两种engine均通过”；文档静查不替代产品测试。
+Pi/Host的正式契约覆盖tool-result关联、length时工具拒绝、压缩/usage原子提交、取消、write-ahead与失权恢复等具名范围，上述同号、插话和回包案例仍需独立回归。具体以实现、测试和[正式验收](../PROGRESS.md)为准。NativeEngine尚未交付，不称“两种engine均通过”；文档静查不替代产品测试。
 
 ---
 
@@ -772,7 +803,7 @@ tenant observer的ACK没有allow/deny或参数改写authority；prompt/tool正�
 | 工具 | API 工具 + 远程 MCP + 动态工具 | + shell / fs / stdio MCP |
 | 隔离 | 进程内租户上下文 | 每会话沙箱（exec-server 协议，`ExternalSandbox` 语义）或容器化 opencode |
 | 密度 | 按目标模型/工具/内存/I/O测量，受控峰值不外推 | 规划：按隔离单元分配 |
-| 审批策略 | `on-request` 默认 | `untrusted` 默认 + `read-only|workspace-write` 沙箱轴 |
+| 审批策略 | `on-request` 默认 | `untrusted` 默认 + `read-only` 或 `workspace-write` 沙箱轴 |
 
 旧设计的AgentDef.sandbox/environments/exec-server方法表属于规划示意，不是当前已交付API。
 

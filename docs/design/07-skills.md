@@ -65,6 +65,10 @@ Host 只把真实 source load 结果映射为 server-only `ResolvedSkillContext`
 
 实际内容/版本参与 context epoch，目录变化在安全边界追加通知，不改写旧 item。回放及 compaction 使用已存 typed body，不回读今日文件；旧输入如缺 typed snapshot，不事后补造。Blob 卸载保留完整 content/details，水合必须按 owner/session/item/purpose 验证；无法恢复完整 skill snapshot 时拒绝推进，不把小型 storage marker 当作原正文。
 
+**已知限制。** [快照收集](../../packages/core/src/context/history.ts#L8)按 Turn 和外部 ID 判断调用类型。[研究 19](../research/19-tool-result-history-mismatch.md#skill-blob)用真实 Host 挂载与内存 Blob 复现了同轮重号后漏收快照、下一轮重复投影和误占读取预算。以下预算及压缩要求在该场景仍有缺口。拟按[设计 15](15-tool-execution-consistency.md#history)先核调用归属，再按结果项授权水合和验证类型化快照。插话带来的快照另核[实际消费](15-tool-execution-consistency.md#steering)。
+
+[研究 33](../research/33-compaction-output-and-skill-snapshots.md)另在无重号场景复现两类问题。仅保留段出现的工具快照同时进入系统前缀和原工具消息。达到步数上限前已接收但未消费的 Skill 也可能随用户历史进入摘要，随后进入系统前缀。按[设计 15 §8](15-tool-execution-consistency.md#history)分别核版本清单和正文来源。先判消费与授权，再选择并水合模型可见内容。保留段仍在原角色承载，未消费正文不得通过摘要提前注入。清单去重不证明实际出站正文只出现一次。[取消决定与插话](../research/37-approval-cancel-steer-race.md)须在接收时先裁决。已接收但未消费的 Skill 即使已绑定 Blob 也不进入模型。按[同序切点](../research/21-steer-compaction-boundary.md#tied-seq-cut)复验真实水位重读的来源和角色。
+
 写前对保留历史及新加载进行同一 prospective union，按 `(id,versionSha256)` 去重，冲突拒绝；最多 8 个版本、canonical JSON UTF-8 最多 64 KiB。模型 load 与已接受 steer 共用同步预留，不能各自以孤立预算通过后写出超限历史；compaction 显式携带并核验同一 bounded typed 集合，技能输出不按普通 tool 文本静默裁剪。
 
 容量检查自身失败不会发布 prospective map。后续加载/写入失败可能保守占用当前 turn 的预留，直至 turn 结束；这不是事务回滚或完全无状态重试保证。只有实际提交的 item metadata 会被下一 turn 重建，内存预留本身不是历史或权限。现有 fenced commit、seq、幂等、审批与 tenant/user gate 保持原语义。
